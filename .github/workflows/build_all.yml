@@ -138,7 +138,7 @@ jobs:
           cd src
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             alias cc=gcc
-            make mex CC=gcc CXX=g++ LDFLAGS="-static lib/libzmat.a" EXTRALIB="-Lc:/ProgramData/chocolatey/lib/mingw/tools/install/mingw64/x86_64-w64-mingw32/lib -v"
+            make mex CC=gcc CXX=g++ LDFLAGS="-static" EXTRALIB="-Lc:/ProgramData/chocolatey/lib/mingw/tools/install/mingw64/x86_64-w64-mingw32/lib -v"
             objdump -p ../mmclab/mmc.mexw* | grep "DLL Name:"
           elif [[ "$RUNNER_OS" == "macOS" ]]; then
             which mex
@@ -163,7 +163,7 @@ jobs:
             make ${{ env.OMPONLY }} CC=gcc-12 CXX=g++-12
             otool -L ../bin/mmc
           else
-            make CC=gcc CXX=g++ USERARFLAGS="-static-libstdc++ -static-libgcc -Wl,-Bstatic lib/libzmat.a -Lc:/ProgramData/chocolatey/lib/mingw/tools/install/mingw64/x86_64-w64-mingw32/lib"
+            make CC=gcc CXX=g++ USERARFLAGS="-static-libstdc++ -static-libgcc -Wl,-Bstatic -Lc:/ProgramData/chocolatey/lib/mingw/tools/install/mingw64/x86_64-w64-mingw32/lib"
             ldd ../bin/mmc
           fi
       - name: Run binary tests

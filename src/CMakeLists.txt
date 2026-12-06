@@ -22,7 +22,7 @@ endif()
 find_package(OpenMP REQUIRED)
 find_package(OpenCL REQUIRED)
 
-add_subdirectory(zmat)
+find_package(Threads REQUIRED)
 
 option(BUILD_MEX "Build mex" ON)
 option(BUILD_CUDA "Build cuda" OFF)
@@ -114,11 +114,12 @@ if(BUILD_CUDA OR BUILD_OPTIX)
   endif()
 endif()
 
-# Add include directories
-include_directories(cjson ubj zmat zmat/easylzma)
-
-# Add link directories
-link_directories(zmat)
+# jdai (jdai/jdai.hpp, one header): JSON, BJData and JData I/O of the command line mmc; its
+# implementation, compiled once in jdai/jdai_impl.cpp, needs /bigobj with MSVC. mmclab and pmmc
+# (MCX_CONTAINER) read and write no files and do not build it
+if(MSVC)
+    set_source_files_properties(jdai/jdai_impl.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
+endif()
 
 # Create mmc library
 add_library(mmc STATIC
@@ -142,10 +143,10 @@ add_library(mmc STATIC
     mmc_cl_host.c
     mmc_cl_host.h
     mmc_highorder.cpp
-    cjson/cJSON.c
-    cjson/cJSON.h
-    ubj/ubj.h
-    ubj/ubjw.c
+    mmc_jdata.cpp
+    mcx_jdata.hpp
+    jdai/jdai_impl.cpp
+    jdai/jdai.hpp
     )
 
 # Add all project units
@@ -161,7 +162,7 @@ set_target_properties(mmc-exe
 target_link_libraries(
     mmc-exe
     mmc OpenMP::OpenMP_CXX
-    zmat
+    Threads::Threads
     m
     OpenCL::OpenCL
     )
@@ -206,7 +207,7 @@ if(BUILD_CUDA)
   target_link_libraries(
       mmc-trinity
       mmc mmc-cuda OpenMP::OpenMP_CXX
-      zmat
+      Threads::Threads
       m
       OpenCL::OpenCL
       )
@@ -252,10 +253,6 @@ if(BUILD_PYTHON)
             mmc_cl_host.c
             mmc_cl_host.h
             mmc_highorder.cpp
-            cjson/cJSON.c
-            cjson/cJSON.h
-            ubj/ubj.h
-            ubj/ubjw.c
             pmmc.cpp
             )
     add_library(_pmmc MODULE ${PMMC_SOURCES})
@@ -365,10 +362,6 @@ if(BUILD_MEX AND Matlab_FOUND)
             mmc_cl_host.c
             mmc_cl_host.h
             mmc_highorder.cpp
-            cjson/cJSON.c
-            cjson/cJSON.h
-            ubj/ubj.h
-            ubj/ubjw.c
             )
 
     target_compile_definitions(mmc-matlab PUBLIC MCX_CONTAINER MATLAB_MEX_FILE)
@@ -377,14 +370,14 @@ if(BUILD_MEX AND Matlab_FOUND)
             matlab_add_mex(
               NAME mmclab
               SRC mmclab.cpp
-              LINK_TO mmc-matlab OpenMP::OpenMP_CXX OpenCL::OpenCL zmat
+              LINK_TO mmc-matlab OpenMP::OpenMP_CXX OpenCL::OpenCL Threads::Threads
             )
     else()
             matlab_add_mex(
               NAME mmclab
               SRC mmclab.cpp
               NO_IMPLICIT_LINK_TO_MATLAB_LIBRARIES
-              LINK_TO ${Matlab_MEX_LIBRARY} ${Matlab_MX_LIBRARY} mmc-matlab OpenMP::OpenMP_CXX OpenCL::OpenCL zmat
+              LINK_TO ${Matlab_MEX_LIBRARY} ${Matlab_MX_LIBRARY} mmc-matlab OpenMP::OpenMP_CXX OpenCL::OpenCL Threads::Threads
             )
     endif()
 
@@ -424,14 +417,14 @@ if(BUILD_MEX AND Matlab_FOUND)
                 matlab_add_mex(
                   NAME mmclab-trinity
                   SRC mmclab.cpp
-                  LINK_TO mmclab-cudahost mmclab-cuda OpenMP::OpenMP_CXX OpenCL::OpenCL zmat
+                  LINK_TO mmclab-cudahost mmclab-cuda OpenMP::OpenMP_CXX OpenCL::OpenCL Threads::Threads
                 )
         else()
                 matlab_add_mex(
                   NAME mmclab-trinity
                   SRC mmclab.cpp
                   NO_IMPLICIT_LINK_TO_MATLAB_LIBRARIES
-                  LINK_TO ${Matlab_MEX_LIBRARY} ${Matlab_MX_LIBRARY} mmclab-cudahost mmclab-cuda OpenMP::OpenMP_CXX OpenCL::OpenCL zmat
+                  LINK_TO ${Matlab_MEX_LIBRARY} ${Matlab_MX_LIBRARY} mmclab-cudahost mmclab-cuda OpenMP::OpenMP_CXX OpenCL::OpenCL Threads::Threads
                 )
         endif()
 

@@ -31,15 +31,14 @@ OBJDIR 	   := $(BUILT)
 CCFLAGS    += -c -Wall -g -DMCX_EMBED_CL -fno-strict-aliasing#-pedantic -std=c99 -mfpmath=sse -ffast-math -mtune=core2
 CXXFLAGS   += -std=c++11
 PTXFLAGS   += -O3 -ptx --expt-relaxed-constexpr -use_fast_math
-INCLUDEDIR := $(MMCDIR)/src -I$(MMCDIR)/src/zmat/easylzma -I$(MMCDIR)/src/ubj
+INCLUDEDIR := $(MMCDIR)/src
 AROUTPUT   += -o
 MAKE       ?= make
 
-ZMATLIB    :=lib/libzmat.a
 
 LIBOPENCLDIR ?= /usr/local/cuda/lib64
 LIBOPENCL  ?=-lOpenCL
-EXTRALIB   += -lm -lstdc++ -lpthread -L$(LIBOPENCLDIR)   # pthreads: zmat's parallel zlib/gzip
+EXTRALIB   += -lm -lstdc++ -lpthread -L$(LIBOPENCLDIR)   # pthreads: jdai's parallel zlib/gzip
 
 OPENMP     := -fopenmp
 OPENMPLIB  := -fopenmp
@@ -51,15 +50,13 @@ SSEFLAGS   :=-DMMC_USE_SSE -DHAVE_SSE2 -msse -msse2 -msse3 -mssse3 -msse4.1
 ECHO	   := echo
 MKDIR      := mkdir
 
-ifneq (,$(filter $(MAKECMDGOALS),mex oct mexomp octomp cudamex cudaoct optixmex optixoct))
-    ZMATLIB=
-else
-    FILES+=mmc cjson/cJSON ubj/ubjw mmc_neurojson
+# mmclab and pmmc (MCX_CONTAINER) read and write no files: only the command line builds the JSON,
+# BJData and JData unit and jdai (jdai/jdai.hpp)
+ifeq (,$(filter $(MAKECMDGOALS),mex oct mexomp octomp cudamex cudaoct optixmex optixoct))
+    FILES+=mmc mmc_jdata jdai/jdai_impl mmc_neurojson
 endif
 
-USERARFLAGS?=$(ZMATLIB)
-
-MEXLINKLIBS=-L"\$$MATLABROOT/extern/lib/\$$ARCH" -L"\$$MATLABROOT/bin/\$$ARCH" -lmx -lmex $(ZMATLIB)
+MEXLINKLIBS=-L"\$$MATLABROOT/extern/lib/\$$ARCH" -L"\$$MATLABROOT/bin/\$$ARCH" -lmx -lmex
 
 ARCH = $(shell uname -m)
 ifeq ($(findstring x86_64,$(ARCH)), x86_64)
@@ -278,7 +275,7 @@ $(SUBDIRS):
 
 makedirs:
 	@if test ! -d $(OBJDIR); then $(MKDIR) $(OBJDIR); fi
-	@if test ! -d $(OBJDIR)/ubj; then $(MKDIR) $(OBJDIR)/ubj; fi
+	@if test ! -d $(OBJDIR)/jdai; then $(MKDIR) $(OBJDIR)/jdai; fi
 	@if test ! -d $(BINDIR); then $(MKDIR) $(BINDIR); fi
 
 makedocdir:
@@ -319,14 +316,15 @@ $(OBJDIR)/%$(OBJSUFFIX): %.c
 	xxd -i $(CLPROGRAM).cl | sed 's/\([0-9a-f]\)$$/\0, 0x00/' > $(CLPROGRAM).clh
 
 ##  Link  ##
-$(BINDIR)/$(BINARY): makedirs $(CLSOURCE) $(ZMATLIB) $(OBJS)
+$(BINDIR)/$(BINARY): makedirs $(CLSOURCE) $(OBJS)
 	@$(ECHO) Building $@
 	$(AR)  $(ARFLAGS) $(AROUTPUT) $@ $(OBJS) $(USERARFLAGS) $(EXTRALIB)
 
 
-# rebuild the bundled zmat when its sources change, or a stale libzmat.a lingers
-$(ZMATLIB): zmat/zmatlib.c zmat/zmatlib.h
-	-$(MAKE) -C zmat lib AR=ar CPPOPT="$(DLLFLAG)" CCOPT="$(DLLFLAG)" USERLINKOPT=
+## the JSON/JData unit uses the jdai header; jdai_impl compiles its implementation once, optimized ##
+$(OBJDIR)/mmc_jdata$(OBJSUFFIX): mcx_jdata.hpp jdai/jdai.hpp
+$(OBJDIR)/jdai/jdai_impl$(OBJSUFFIX): jdai/jdai.hpp
+$(OBJDIR)/jdai/jdai_impl$(OBJSUFFIX) $(OBJDIR)/mmc_jdata$(OBJSUFFIX): CCFLAGS+=-O3
 
 ##  Documentation  ##
 doc: makedocdir
@@ -334,8 +332,7 @@ doc: makedocdir
 
 ## Clean
 clean:
-	-$(MAKE) -C zmat clean
-	rm -rf $(OBJS) $(OBJDIR) $(BINDIR) $(DOCDIR) $(PTXFILE) $(ZMATLIB)
+	rm -rf $(OBJS) $(OBJDIR) $(BINDIR) $(DOCDIR) $(PTXFILE)
 ifdef SUBDIRS
 	for i in $(SUBDIRS); do $(MAKE) --no-print-directory -C $$i clean; done
 endif

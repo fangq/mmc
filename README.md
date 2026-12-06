@@ -261,7 +261,13 @@ lists all of them, with their commit hashes.
 
 **Packaging**
 * [73eb9f1] Linux releases built in manylinux2014 (glibc 2.17+); Octave 10 mex files for macOS/Windows
-* [4e581d7] bundled zmat updated to 1.2.0; [b65562c] cJSON updated to 1.7.19
+* JSON, BJData and JData input/output now use [jdai](https://github.com/NeuroJSON/jdai),
+  embedded as one header (`src/jdai/jdai.hpp`), in place of the bundled cJSON, ubj and zmat;
+  zlib/gzip are deflated and inflated on several threads, and `-Z` accepts `zlib`, `gzip`,
+  `base64`, `lz4` and `lz4hc` (`lzip`/`lzma` are no longer built in); the new `--jdata` option
+  (or `Session.JData`) sets the compression level and threads, byte shuffling and N-D chunks
+  of the volume output; `.bnii`/`.jdb` files are now valid BJData; mmclab and pmmc carry no
+  JSON or file I/O code
 * [d21fabd] macOS builds use the Khronos OpenCL headers (src/khronos), free of the
   deprecation warnings of Apple's OpenCL framework headers
 
@@ -611,7 +617,8 @@ mmc -Q dmmc-cube60 -n 1e7
 | `-s name`, `--session` | name of the output files |
 | `-O X`, `--outputtype` | output quantity, see [Output quantities](#output-quantities-files-and-formats) |
 | `-F fmt`, `--outputformat` | `ascii` (default, `.dat`), `bin`, `mc2`, `nii`, `hdr`, `jnii`, `bnii` |
-| `-Z zlib`, `--zip` | compression for jnii/bnii |
+| `-Z zlib`, `--zip` | compression for jnii/bnii and `--dumpjson`: `zlib`, `gzip`, `base64` (none), `lz4`, `lz4hc` |
+| `--jdata 'k=v,...'` | JData encoding of saved arrays: `level=0-9`, `thread=N` (0: all cores), `chunk=0\|auto\|64x64x64` (tiles of the volume; default one payload), `index=1` (chunk offsets, bnii), `const=1`, `shuffle=-1\|N`, `min=N`, `align=N` (bnii) |
 | `-d 1`, `--savedet` | save detected photons (off by default in mmc) |
 | `-x 1`, `--saveexit` | also save exit positions and directions; 2: a wide-field detector image |
 | `--momentum 1` | also save momentum transfer (for DCS) |
@@ -1100,40 +1107,16 @@ New section and the ChangeLog.
 
 MMC uses the following open-source libraries:
 
-MMC uses the following open-source libraries:
 
+### jdai: JSON, BJData and JData library
 
-### ZMat data compression unit
-
-- Files: src/zmat/*
-- Copyright: 2019-2020 Qianqian Fang
-- URL: https://github.com/fangq/zmat
-- License: GPL version 3 or later, https://github.com/fangq/zmat/blob/master/LICENSE.txt
-
-### LZ4 data compression library
-
-- Files: src/zmat/lz4/*
-- Copyright: 2011-2020, Yann Collet
-- URL: https://github.com/lz4/lz4
-- License: BSD-2-clause, https://github.com/lz4/lz4/blob/dev/lib/LICENSE
-
-### LZMA/Easylzma data compression library
-
-- Files: src/zmat/easylzma/*
-- Copyright: 2009, Lloyd Hilaiel, 2008, Igor Pavlov
-- License: public-domain
-- Comment:
- All the cruft you find here is public domain.  You don't have to
- credit anyone to use this code, but my personal request is that you mention
- Igor Pavlov for his hard, high quality work.
-
-### Miniz compression library
-
-- Files: src/zmat/miniz/*
-- Copyright 2013-2014 RAD Game Tools and Valve Software
-- Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
-- URL: https://github.com/richgel999/miniz
-- License: MIT-license, https://github.com/richgel999/miniz/blob/master/LICENSE
+- Files: src/jdai/jdai.hpp (generated from jdai by its `tools/amalgamate.py --codecs lz4,labelac`)
+- Copyright: 2026 Qianqian Fang
+- URL: https://github.com/NeuroJSON/jdai
+- License: BSD 3-Clause or GPL version 3 or later
+- It includes, with their licenses in the header: Ryu (Ulf Adams; Apache-2.0 or BSL-1.0),
+  fast_float (Daniel Lemire et al.; Apache-2.0, MIT or BSL-1.0), DLPack (Apache-2.0) and
+  LZ4 (Yann Collet; BSD-2-clause, https://github.com/lz4/lz4)
 
 ### SSE Math library by Julien Pommier
 
@@ -1158,28 +1141,6 @@ misrepresented as being the original software.
 3. This notice may not be removed or altered from any source distribution.
 
 (this is the zlib license)
-
-### cJSON library by Dave Gamble
-
-Copyright (c) 2009 Dave Gamble
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of 
-this software and associated documentation files (the “Software”), to deal 
-in the Software without restriction, including without limitation the rights to 
-use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies 
-of the Software, and to permit persons to whom the Software is furnished to do 
-so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all 
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR 
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, 
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE 
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER 
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, 
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE 
-SOFTWARE.
 
 ### SFMT library by Mutsuo Saito, Makoto Matsumoto and Hiroshima University
 
@@ -1243,13 +1204,6 @@ according to this link:
 <https://github.com/turon/git-rcs-keywords/issues/4>
 
 Both filter files were significantly modified by Qianqian Fang.
-
-### UBJ (UBJSON) library by Steven Braeger
-
-- Files: src/ubj/*
-- Copyright (c) 2014 Steven Braeger
-- URL: https://github.com/Steve132/ubj
-- License: MIT License, src/ubj/LICENSE
 
 ### Pybind11
 

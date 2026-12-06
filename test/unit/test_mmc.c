@@ -36,8 +36,6 @@ the OpenCL tests are skipped when no OpenCL device is found.
 #include "mmc_const.h"
 #include "nifti1.h"
 #include "mmc_raytrace.h"
-#include "zmat/zmatlib.h"
-#include "ubj/ubj.h"
 
 #ifdef USE_OPENCL
     #include "mmc_cl_host.h"
@@ -1964,26 +1962,25 @@ static void check_jdatadecode(mcconfig* cfg, tetmesh* mesh) {
     void* vol = NULL;
     int ndim;
     uint dims[3] = {1, 1, 1};
-    char* type = NULL;
+    char type[16];
 
     (void)mesh;
 
     for (int i = 0; i < 2; i++) {
-        cJSON* obj = cJSON_Parse(arr[i]);
         vol = malloc(4);  /* decoding replaces an existing buffer */
-        mcx_jdatadecode(&vol, &ndim, dims, 3, &type, obj, cfg);
-        EXPECT_TRUE(vol != NULL, i ? "mcx_jdatadecode of base64 _ArrayData_" : "mcx_jdatadecode of a zipped int16 array");
+        mcx_jdata_decode(arr[i], 0, &vol, &ndim, dims, 3, type, cfg);
+        EXPECT_TRUE(vol != NULL, i ? "mcx_jdata_decode of base64 _ArrayData_" : "mcx_jdata_decode of a zipped int16 array");
         free(vol);
-        cJSON_Delete(obj);
     }
 
-    EXPECT_EQ(cfg->mediabyte, 1, "mcx_jdatadecode sets the media format from the array type");
-    EXPECT_EXIT({cJSON* o = cJSON_Parse("{\"_ArrayType_\":\"double\",\"_ArraySize_\":[1],\"_ArrayZipType_\":\"zlib\",\"_ArrayZipData_\":\"AA==\"}"); vol = NULL;
-                 mcx_jdatadecode(&vol, &ndim, dims, 3, &type, o, cfg);
-                }, "mcx_jdatadecode of an 8-byte array");
-    EXPECT_EXIT({cJSON* o = cJSON_Parse("{\"_ArrayType_\":\"uint8\",\"_ArraySize_\":[1]}"); vol = NULL;
-                 mcx_jdatadecode(&vol, &ndim, dims, 3, &type, o, cfg);
-                }, "mcx_jdatadecode without array data");
+    EXPECT_EQ(cfg->mediabyte, 1, "mcx_jdata_decode sets the media format from the array type");
+    EXPECT_EXIT({vol = NULL; mcx_jdata_decode("{\"_ArrayType_\":\"double\",\"_ArraySize_\":[1],\"_ArrayZipType_\":\"zlib\",\"_ArrayZipData_\":\"AA==\"}", 0, &vol, &ndim, dims, 3, type, cfg);
+                }, "mcx_jdata_decode of an 8-byte array");
+    EXPECT_EXIT({vol = NULL; mcx_jdata_decode("{\"_ArrayType_\":\"uint8\",\"_ArraySize_\":[1]}", 0, &vol, &ndim, dims, 3, type, cfg);
+                }, "mcx_jdata_decode without array data");
+    EXPECT_EXIT({vol = NULL; mcx_jdata_decode("{\"_ArrayType_\":\"uint8\",\"_ArraySize_\":[1],\"_ArrayZipType_\":\"lzma\",\"_ArrayZipData_\":\"XQAAAA==\"}", 0, &vol, &ndim, dims, 3, type, cfg);
+                }, "mcx_jdata_decode of an lzma array (not built in)");
+    EXPECT_TRUE(!mcx_hascodec("lzma") && mcx_hascodec("zlib") && mcx_hascodec("lz4"), "lzma is left out, zlib and lz4 are in");
 }
 
 static void test_morecover(void) {
@@ -2401,78 +2398,54 @@ static void test_utilfuncs(void) {
 
         for (int i = 0; i < (int)(sizeof(types) / sizeof(types[0])); i++) {
             for (int iscol = 0; iscol < 2; iscol++) {
-                ubjw_context_t* root = ubjw_open_memory(buf, buf + 4096);
-                ubjw_begin_object(root, UBJ_MIXED, 0);
-                int ret = mcx_jdataencode(data, 2, dims, (char*)types[i], bytes[i], zmBase64, root, 1, iscol, &cfg);
-                ubjw_end(root);
-                size_t len = ubjw_close_context(root);
-                EXPECT_TRUE(ret == 0 && len > 4u * bytes[i], "mcx_jdataencode of a raw BJData array");
+                size_t len = 0;
+                char* enc = mcx_jdata_encode(data, 2, dims, types[i], zmBase64, iscol, 1, &len, &cfg);
+                EXPECT_TRUE(enc != NULL && len > 4u * bytes[i], "mcx_jdata_encode of a raw BJData array");
+                free(enc);
             }
         }
 
         free(buf);
     }
 
-    /* JData arrays over 4 MB: zlib/gzip deflate them in parallel blocks and save the block
-       index as _ArrayZipOffsets_, which the reader uses to inflate them in parallel; a
-       malformed index falls back to a serial inflate */
+    /* JData arrays over 4 MB: zlib/gzip deflate them in parallel blocks (one standard stream),
+       inflated in parallel where the block boundaries can be proven; --jdata settings round-trip */
     {
         const uint len = 3u << 20;  /* 12 MB of float32 */
         uint dims[1] = {len};
         float* data = (float*)malloc(len * sizeof(float));
-        const int zips[2] = {zmZlib, zmGzip};
-        const char* bad[] = {"[[0,0],[1,1],[2]]", "[0,0]", "[[0,0],[-1,5],[9,9]]", "[[0,0],[\"a\",1],[9,9]]"};
+        const int zips[3] = {zmZlib, zmGzip, zmLz4};
+        const char* opts[] = {"", "thread=1", "level=1,shuffle=-1"};
         mcconfig cfg;
-
-        memset(&cfg, 0, sizeof(cfg));
-        cfg.flog = devnull;
-        cfg.isdumpjson = 1;
 
         for (uint i = 0; i < len; i++) {
             data[i] = (float)((i * 2654435761u) % 1000u) * 0.5f;
         }
 
-        for (int z = 0; z < 2; z++) {
-            cJSON* obj = cJSON_CreateObject();
-            int ret = mcx_jdataencode(data, 1, dims, (char*)"single", sizeof(float), zips[z], obj, 0, 0, &cfg);
-            cJSON* idx = cJSON_GetObjectItem(obj, "_ArrayZipOffsets_");
-            EXPECT_TRUE(ret == 0 && idx && cJSON_GetArraySize(idx) >= 3, "a 12 MB zlib/gzip array saves _ArrayZipOffsets_");
+        for (int z = 0; z < 3; z++)
+            for (int o = 0; o < 3; o++)
+                for (int isbjd = 0; isbjd < 2; isbjd++) {
+                    size_t n = 0;
+                    void* out = NULL;
+                    char type[16];
+                    int ndim = 0;
+                    uint odims[1] = {0};
 
-            void* out = NULL;
-            char* type = NULL;
-            int ndim = 0;
-            uint odims[1] = {0};
-            mcx_jdatadecode(&out, &ndim, odims, 1, &type, obj, &cfg);
-            EXPECT_TRUE(out && odims[0] == len && memcmp(out, data, len * sizeof(float)) == 0, "a 12 MB zlib/gzip array is inflated in parallel blocks");
-            free(out);
+                    memset(&cfg, 0, sizeof(cfg));
+                    cfg.flog = devnull;
+                    cfg.isdumpjson = 1;
+                    EXPECT_EQ(mcx_parsejdataopt(opts[o], &cfg), 0, "--jdata settings are read");
 
-            for (int b = 0; b < 4; b++) {
-                cJSON_ReplaceItemInObject(obj, "_ArrayZipOffsets_", cJSON_Parse(bad[b]));
-                out = NULL;
-                mcx_jdatadecode(&out, &ndim, odims, 1, &type, obj, &cfg);
-                EXPECT_TRUE(out && memcmp(out, data, len * sizeof(float)) == 0, "an array with a malformed _ArrayZipOffsets_ is inflated serially");
-                free(out);
-            }
+                    char* enc = mcx_jdata_encode(data, 1, dims, "single", zips[z], 0, isbjd, &n, &cfg);
+                    flagset['K'] = 1;  /* not a volume: keep the media format */
+                    mcx_jdata_decode(enc, n, &out, &ndim, odims, 1, type, &cfg);
+                    flagset['K'] = 0;
+                    EXPECT_TRUE(enc && out && odims[0] == len && memcmp(out, data, len * sizeof(float)) == 0, "a 12 MB JData array round-trips");
+                    free(out);
+                    free(enc);
+                }
 
-            cJSON_Delete(obj);
-
-            /* binary JSON: the index is written as an array of uint64 pairs */
-            size_t cap = len * sizeof(float) + (1 << 20), n, found = 0;
-            unsigned char* ubj = (unsigned char*)malloc(cap);
-            ubjw_context_t* root = ubjw_open_memory(ubj, ubj + cap);
-            ubjw_begin_object(root, UBJ_MIXED, 0);
-            ret = mcx_jdataencode(data, 1, dims, (char*)"single", sizeof(float), zips[z], root, 1, 0, &cfg);
-            ubjw_end(root);
-            n = ubjw_close_context(root);
-
-            for (size_t i = 0; i + 17 <= n && !found; i++) {
-                found = (memcmp(ubj + i, "_ArrayZipOffsets_", 17) == 0);
-            }
-
-            EXPECT_TRUE(ret == 0 && found, "a 12 MB zlib/gzip BJData array saves _ArrayZipOffsets_");
-            free(ubj);
-        }
-
+        EXPECT_TRUE(mcx_parsejdataopt("bogus=1", &cfg) != 0, "unknown --jdata settings are rejected");
         free(data);
     }
 }

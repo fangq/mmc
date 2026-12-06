@@ -40,7 +40,6 @@
 
 #include <stdio.h>
 #include "mmc_vector_types.h"
-#include "cjson/cJSON.h"
 
 #ifdef _OPENMP                      ///< use multi-threading for running simulation on multiple GPUs
     #include <omp.h>
@@ -59,6 +58,8 @@
 #define MAX_FULL_PATH       2048                         /**< max characters in a full file name string */
 #define MAX_PATH_LENGTH     1024                         /**< max characters in a full file name string */
 #define MAX_SESSION_LENGTH  64                           /**< max session name length */
+enum TZipMethod {zmZlib, zmGzip, zmBase64, zmLzip, zmLzma, zmLz4, zmLz4hc};  /**< -Z methods, in the order of zipformat[] */
+
 #define MAX_CHECKPOINT      16                           /**< max number of photon save points */
 #define DET_PHOTON_BUF      100000                       /**< initialize number of detected photons */
 #define SEED_FROM_FILE      -999                         /**< special flag indicating to load seeds from history file */
@@ -337,6 +338,15 @@ typedef struct MMC_config {
     int compute;                   /**<0: sse, 1: opencl or 2: cuda*/
     char isdumpjson;               /**<1 to save json */
     int  zipid;                    /**<data zip method "zlib","gzip","base64","lzip","lzma","lz4","lz4hc"*/
+    int  ziplevel;                 /**<--jdata level: compression level, 0 for the method's default*/
+    int  zipthread;                /**<--jdata thread: compression threads, 0 for all cores (at most 8)*/
+    int  zipshuffle;               /**<--jdata shuffle: byte-shuffle before compressing, 0 no, -1 by element size, N bytes*/
+    unsigned int zipmin;           /**<--jdata min: compress arrays of more elements than this (0: all)*/
+    int  bjalign;                  /**<--jdata align: BJData uncompressed arrays start at multiples of this many bytes*/
+    unsigned int zipchunks[8];     /**<--jdata chunk: the tile shape of a saved volume*/
+    char zipchunkndim;             /**<number of zipchunks, 0: a single chunk, -1: chosen automatically*/
+    char zipindex;                 /**<--jdata index: 1 to save the byte offsets of the chunks (BJData)*/
+    char zipconst;                 /**<--jdata const: 1 to store chunks of one value as that number*/
     unsigned int savedetflag;      /**<a flag to control the output fields of detected photon data*/
     uint mediabyte;                /**<not used*/
     char* shapedata;               /**<a pointer points to a string defining the JSON-formatted shape data*/
@@ -386,7 +396,14 @@ int  mcx_lookupindex(char* key, const char* index);
 int  mcx_keylookup(char* key, const char* table[]);
 int  mcx_parsedebugopt(char* debugopt, const char* debugflag);
 void mcx_progressbar(float percent);
-int  mcx_loadjson(cJSON* root, mcconfig* cfg);
+int  mcx_loadjson(void* root, mcconfig* cfg);
+void* mcx_jsonparse(const char* text);
+void mcx_jsonfree(void* root);
+int  mcx_parsejdataopt(const char* opt, mcconfig* cfg);
+int  mcx_hascodec(const char* name);
+int  mcx_printnetlist(const char* jbuf);
+char* mcx_jdata_encode(void* vol, int ndim, uint* dims, const char* type, int zipid, int iscol, int isbjd, size_t* len, mcconfig* cfg);
+int  mcx_jdata_decode(const char* data, size_t len, void** vol, int* ndim, uint* dims, int maxdim, char* type, mcconfig* cfg);
 void mcx_version(mcconfig* cfg);
 int  mcx_loadfromjson(char* jbuf, mcconfig* cfg);
 void mcx_prep(mcconfig* cfg);
@@ -398,8 +415,6 @@ void mcx_convertcol2row(unsigned int** vol, uint3* dim);
 void mcx_convertcol2row4d(unsigned int** vol, uint4* dim);
 void mcx_savejdata(char* filename, mcconfig* cfg);
 void mcx_savedetphoton(float* ppath, void* seeds, int count, int seedbyte, mcconfig* cfg);
-int  mcx_jdataencode(void* vol,  int ndim, uint* dims, char* type, int byte, int zipid, void* obj, int isubj, int iscol, mcconfig* cfg);
-int  mcx_jdatadecode(void** vol, int* ndim, uint* dims, int maxdim, char** type, cJSON* obj, mcconfig* cfg);
 void mcx_convertrow2col(float* vol, uint3* dim);
 void mcx_savejnii(void* vol, int ndim, uint* dims, float* voxelsize, char* name, int isfloat, int iscol, int elemsize, mcconfig* cfg);
 void mcx_savebnii(void* vol, int ndim, uint* dims, float* voxelsize, char* name, int isfloat, int iscol, int elemsize, mcconfig* cfg);

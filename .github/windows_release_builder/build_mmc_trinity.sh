@@ -70,7 +70,7 @@ MSLINK="$MSBIN/link.exe"
 cd src
 
 # Git for Windows checks symbolic links out as small text files holding the target
-for l in mmc_core.cu zmat/miniz/zlib.h; do
+for l in mmc_core.cu; do
     if [ ! -L "$l" ] && [ "$(wc -c < "$l")" -lt 64 ]; then
         cp "$(dirname "$l")/$(cat "$l")" "$l"
     fi
@@ -97,9 +97,9 @@ for sm in 52 60 70 75 80 86; do
 done
 GENCODE="$GENCODE -gencode=arch=compute_86,code=compute_86"
 
-CLOPT="-nologo -c -O2 -openmp -EHsc -W1 -D_CRT_SECURE_NO_WARNINGS -D_USE_MATH_DEFINES"
+CLOPT="-nologo -c -O2 -openmp -EHsc -W1 -bigobj -D_CRT_SECURE_NO_WARNINGS -D_USE_MATH_DEFINES"
 MMCDEFS="-DMCX_EMBED_CL $USERDEFS -DMMC_USE_SSE -DHAVE_SSE2 -DUSE_SSE2 -DMMC_USE_SSE_MATH"
-MMCINC="-I. -Ibuilt -Izmat -Izmat/easylzma -Iubj $GPUINC"
+MMCINC="-I. -Ibuilt $GPUINC"
 LIBPATHS="-LIBPATH:$CUDAW/lib/x64"
 GPULIBS="cudart_static.lib cuda.lib OpenCL.lib delayimp.lib -DELAYLOAD:nvcuda.dll -DELAYLOAD:OpenCL.dll"
 
@@ -120,23 +120,13 @@ objects() {
 }
 
 MMCSRC="mmc_rand_xorshift128p.c mmc_mesh.c mmc_raytrace.c mmc_utils.c mmc_tictoc.c mmc_host.c mmc_bench.c
-        mmc_cl_utils.c mmc_cl_host.c cjson/cJSON.c ubj/ubjw.c mmc_highorder.cpp mmc_optix_utils.cpp mmc_optix_host.cpp"
+        mmc_cl_utils.c mmc_cl_host.c mmc_highorder.cpp mmc_optix_utils.cpp mmc_optix_host.cpp"
 
 echo "== mmc-trinity"
-# zmat, as its Makefile builds it for mmc: miniz for zlib, the LZMA SDK, lz4; no
-# blosc2/zstd; with MSVC its threads (block-parallel zlib, LZMA) are Win32's
-ZMATDEFS="-DNO_BLOSC2 -DNO_ZSTD -DNO_ZLIB -D_LARGEFILE64_SOURCE=1 -DZMAT_USE_LZMA_SDK"
-ZMATINC="-Izmat -Izmat/miniz -Izmat/easylzma -Izmat/easylzma/lzma -Izmat/lz4"
 mkdir -p built/exe
-for f in zmatlib miniz/miniz easylzma/compress easylzma/decompress easylzma/lzma_header \
-         easylzma/lzip_header easylzma/common_internal lz4/lz4 lz4/lz4hc \
-         easylzma/lzma/{LzmaEnc,LzmaDec,LzmaLib,LzFind,Bra,BraIA64,Alloc,7zCrc,7zCrcOpt,CpuArch} \
-         easylzma/lzma/{Lzma2Dec,Lzma2DecMt,Lzma2Enc,MtCoder,MtDec,Xz,XzCrc64,XzCrc64Opt,XzEnc,XzDec} \
-         easylzma/lzma/{Sha256,Sha256Opt,Delta,Bra86,7zStream,LzFindMt,LzFindOpt,Threads}; do
-    cl $CLOPT -MT $ZMATDEFS $ZMATINC -Fo"built/exe/zmat_$(echo $f | tr / _).obj" "zmat/$f.c"
-done
 # -MT: the static C runtime, as the CUDA runtime (cudart_static) is linked
-objects built/exe -MT "" $MMCSRC mmc.c mmc_neurojson.cpp
+# JSON, BJData and JData I/O (jdai, one header) only in the command line build; mmclab and pmmc read no files
+objects built/exe -MT "" $MMCSRC mmc.c mmc_neurojson.cpp mmc_jdata.cpp jdai/jdai_impl.cpp
 "$MSLINK" -nologo -OUT:../bin/mmc.exe built/exe/*.obj $LIBPATHS $GPULIBS
 # the import library and export file link writes as some objects export symbols
 rm -f ../bin/mmc.lib ../bin/mmc.exp

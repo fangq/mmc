@@ -8,7 +8,7 @@ DOXYCFG=mmc_doxygen.cfg
 
 USERCCFLAGS=-DUSE_OS_TIMER -DUSE_OPENCL -DMMC_XORSHIFT
 
-DUMMY:=$(shell mkdir -p built/cjson)
+DUMMY:=$(shell mkdir -p built/jdai)
 
 ifneq (,$(filter $(MAKECMDGOALS),cuda cudamex cudaoct optix optixmex optixoct cudaunittest optixunittest))
     FILES+=mmc_cu_host
@@ -41,7 +41,7 @@ unittest: CCFLAGS+=$(SSEFLAGS) -DUSE_SSE2 -DMMC_USE_SSE_MATH
 endif
 # the EXPECT_EXIT cases run OpenCL in a fork()ed child, which macOS kills unless
 # its Objective-C runtime (under the OpenCL framework) allows that; ignored elsewhere
-unittest: makedirs $(CLSOURCE) $(ZMATLIB) $(OBJS)
+unittest: makedirs $(CLSOURCE) $(OBJS)
 	$(CC) $(CCFLAGS) $(USERCCFLAGS) -I$(INCLUDEDIR) -DMMC_EXAMPLE_DIR=\"$(abspath ../examples)\" -o $(OBJDIR)/test_mmc$(OBJSUFFIX) ../test/unit/test_mmc.c
 	$(AR) $(ARFLAGS) $(AROUTPUT) $(BINDIR)/mmc_unittest $(OBJDIR)/test_mmc$(OBJSUFFIX) $(filter-out $(OBJDIR)/mmc$(OBJSUFFIX),$(OBJS)) $(USERARFLAGS) $(EXTRALIB)
 	OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES $(BINDIR)/mmc_unittest
