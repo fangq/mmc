@@ -120,6 +120,10 @@ endif()
 if(MSVC)
     set_source_files_properties(jdai/jdai_impl.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
 endif()
+# jdai is C++11; compilers that default to C++98 (Apple clang on some macOS versions) are told so
+if(NOT MSVC)
+    set_source_files_properties(jdai/jdai_impl.cpp mmc_jdata.cpp PROPERTIES COMPILE_FLAGS -std=c++11)
+endif()
 
 # Create mmc library
 add_library(mmc STATIC
