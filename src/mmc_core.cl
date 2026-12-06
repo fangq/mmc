@@ -2277,7 +2277,7 @@ __device__ void onephoton(unsigned int id, __local float* ppath, __constant MCXP
     int oldeid, fixcount = 0;
     ray r = {gcfg->srcpos, gcfg->srcdir, {MMC_UNDEFINED, 0.f, 0.f}, GPU_PARAM(gcfg, e0), 0, 0, 1.f, 0.f, 0.f, 0.f, 0.f, ID_UNDEFINED, 0.f, 0.f};
 #if defined(MCX_SAVE_SEED) || defined(__NVCC__)
-    RandType initseed[RAND_BUF_LEN] = {NULL};
+    RandType initseed[RAND_BUF_LEN] = {0};
 #endif
 
     clearpath(ppath, (GPU_PARAM(gcfg, reclen) + (GPU_PARAM(gcfg, srcnum) > 1) * GPU_PARAM(gcfg, srcnum)));
