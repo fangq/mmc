@@ -2938,7 +2938,13 @@ where possible parameters include (the first item in [] is the default value)\n\
  -k [1|0]      (--voidtime)    when src is outside, 1 enables timer inside void\n\
 \n"S_BOLD S_CYAN"\
 == GPU options ==\n"S_RESET"\
- -A [0|int]    (--autopilot)   auto thread config:1 enable;0 disable\n\
+ -A [1|int]    (--autopilot)   auto thread config:1 enable;0 disable\n\
+                               1 also dispatches photons dynamically (GPU and\n\
+                               CPU threads), so runs with the same seed agree\n\
+                               statistically but not bit-wise; 2 picks the\n\
+                               sizes as 1 does but splits photons statically,\n\
+                               so a run is reproduced on the same device and\n\
+                               thread count; 0 also uses strict math (OpenCL)\n\
  -c [opencl,sse,cuda](--compute) select compute backend (default to opencl)\n\
                                can also use 0: sse, 1: opencl, 2: cuda\n\
  -G [0|int]    (--gpu)         specify which GPU to use, list GPU by -L; 0 auto\n\

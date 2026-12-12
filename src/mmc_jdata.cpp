@@ -1753,7 +1753,7 @@ void mcx_savejdata(char* filename, mcconfig* cfg) {
         obj["DoSaveRef"] = cfg->issaveref ? jdata((int)cfg->issaveref) : jdata(false);
         obj["DoSaveExit"] = (cfg->issaveexit != 0);
         obj["DoSaveSeed"] = (cfg->issaveseed != 0);
-        obj["DoAutoThread"] = (cfg->autopilot != 0);
+        obj["DoAutoThread"] = (cfg->autopilot > 1) ? jdata((int)cfg->autopilot) : jdata(cfg->autopilot != 0);
         obj["DoDCS"] = (cfg->ismomentum != 0);
         obj["DoSpecular"] = (cfg->isspecular != 0);
 

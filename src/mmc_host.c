@@ -307,6 +307,8 @@ int mmc_run_mp(mcconfig* cfg, tetmesh* mesh, raytracer* tracer) {
     }
 
     unsigned int* seeds = NULL;
+    double* threadweight = NULL;   /**< the launched and absorbed weight of each thread and source */
+    size_t* threaddet = NULL;      /**< the number of photons each thread detected */
 
     if (cfg->debuglevel & dlTraj) {
         if (cfg->exportdebugdata == NULL) {
@@ -327,6 +329,14 @@ int mmc_run_mp(mcconfig* cfg, tetmesh* mesh, raytracer* tracer) {
     *******************************************************************************/
 
     /** \subsection ssimu Parallel photon transport simulation */
+
+    /* photon lifetimes vary widely, so -A 1 (the default) hands out small chunks of photons to the
+       threads dynamically instead of splitting them evenly up front; -A 0 and -A 2 keep the static
+       split, so each thread runs the same photons with its own random numbers and a fixed seed
+       reproduces a run with the same number of threads */
+#if defined(_OPENMP) && _OPENMP >= 200805
+    omp_set_schedule((cfg->autopilot == 1) ? omp_sched_dynamic : omp_sched_static, (cfg->autopilot == 1) ? 64 : 0);
+#endif
 
     #pragma omp parallel private(ran0,ran1,threadid,j)
     {
@@ -353,6 +363,9 @@ int mmc_run_mp(mcconfig* cfg, tetmesh* mesh, raytracer* tracer) {
             for (i = 0; i < threadnum * RAND_SEED_WORD_LEN; i++) {
                 seeds[i] = mmc_rand_uint32(&hostrng);
             }
+
+            threadweight = (double*)calloc((size_t)threadnum * cfg->srcnum * 2, sizeof(double));
+            threaddet = (size_t*)calloc(threadnum, sizeof(size_t));
         }
         #pragma omp barrier
         visit.reclen = (2 + ((cfg->ismomentum) > 0)) * mesh->prop + (cfg->issaveexit > 0) * 6 + 2;
@@ -376,9 +389,8 @@ int mmc_run_mp(mcconfig* cfg, tetmesh* mesh, raytracer* tracer) {
             mcx_progressbar(-0.f);
         }
 
-        /*launch photons; photon lifetimes vary widely, so hand out small chunks dynamically instead of
-          splitting the photons evenly over the threads up front - with one thread the order is unchanged*/
-        #pragma omp for reduction(+:raytri,raytri0) schedule(dynamic, 64)
+        /*launch photons; the schedule (dynamic with -A 1, static with -A 0/2) is set above*/
+        #pragma omp for reduction(+:raytri,raytri0) schedule(runtime)
 
         for (id = 0; id < cfg->nphoton; id++) {
             photontask task = {(size_t)id, tracer, mesh, cfg, ran0, ran1, &visit};
@@ -422,40 +434,59 @@ int mmc_run_mp(mcconfig* cfg, tetmesh* mesh, raytracer* tracer) {
             }
         }
 
+        /* the sums and the detected photons of the threads are merged in the order of the thread
+           ids, not as each thread finishes, so the normalization and the detected photon list of a
+           run with the static split are reproducible */
         for (j = 0; j < cfg->srcnum; j++) {
-            #pragma omp atomic
-            master.launchweight[j] += visit.launchweight[j];
-            #pragma omp atomic
-            master.absorbweight[j] += visit.absorbweight[j];
+            threadweight[((size_t)threadid * cfg->srcnum + j) * 2] = visit.launchweight[j];
+            threadweight[((size_t)threadid * cfg->srcnum + j) * 2 + 1] = visit.absorbweight[j];
         }
 
-        if (cfg->issavedet) {
-            #pragma omp atomic
-            master.detcount += visit.bufpos;
-            #pragma omp barrier
+        threaddet[threadid] = visit.bufpos;
+        #pragma omp barrier
+        #pragma omp master
+        {
+            unsigned int t;
 
-            if (threadid == 0) {
+            for (t = 0; t < threadnum; t++) {
+                for (j = 0; j < cfg->srcnum; j++) {
+                    master.launchweight[j] += threadweight[((size_t)t * cfg->srcnum + j) * 2];
+                    master.absorbweight[j] += threadweight[((size_t)t * cfg->srcnum + j) * 2 + 1];
+                }
+
+                master.detcount += (int)threaddet[t];
+            }
+
+            if (cfg->issavedet) {
                 master.partialpath = (float*)calloc(master.detcount * visit.reclen, sizeof(float));
 
                 if (cfg->issaveseed) {
                     master.photonseed = calloc(master.detcount, (sizeof(RandType) * RAND_BUF_LEN));
                 }
             }
+        }
+        #pragma omp barrier
 
-            #pragma omp barrier
-            #pragma omp critical
-            {
-                memcpy(master.partialpath + master.bufpos * visit.reclen,
-                       visit.partialpath, visit.bufpos * visit.reclen * sizeof(float));
+        if (cfg->issavedet) {
+            size_t offset = 0;
+            unsigned int t;
 
-                if (cfg->issaveseed)
-                    memcpy((unsigned char*)master.photonseed + master.bufpos * (sizeof(RandType)*RAND_BUF_LEN),
-                           visit.photonseed, visit.bufpos * (sizeof(RandType)*RAND_BUF_LEN));
-
-                master.bufpos += visit.bufpos;
+            for (t = 0; t < threadid; t++) {
+                offset += threaddet[t];
             }
+
+            memcpy(master.partialpath + offset * visit.reclen,
+                   visit.partialpath, visit.bufpos * visit.reclen * sizeof(float));
+
+            if (cfg->issaveseed)
+                memcpy((unsigned char*)master.photonseed + offset * (sizeof(RandType)*RAND_BUF_LEN),
+                       visit.photonseed, visit.bufpos * (sizeof(RandType)*RAND_BUF_LEN));
+
             #pragma omp master
-            cfg->detectedcount = master.detcount;
+            {
+                master.bufpos = master.detcount;
+                cfg->detectedcount = master.detcount;
+            }
         }
 
         #pragma omp barrier
@@ -469,6 +500,9 @@ int mmc_run_mp(mcconfig* cfg, tetmesh* mesh, raytracer* tracer) {
             free(visit.photonseed);
         }
     }
+
+    free(threadweight);
+    free(threaddet);
 
     if (seeds) {
         free(seeds);

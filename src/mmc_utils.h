@@ -332,7 +332,7 @@ typedef struct MMC_config {
     double* energyesc;             /**<total energy escaped for each source, a buffer of length srcnum */
     unsigned int detectedcount;    /**<total number of detected photons*/
     unsigned int runtime;          /**<total simulation runtime in ms*/
-    char autopilot;                /**<1 optimal setting for dedicated card, 2, for non dedicated card*/
+    char autopilot;                /**<0 use nthread/nblocksize; 1 auto thread/block sizes, dynamic photon dispatch; 2 auto sizes, static split*/
     float normalizer;              /**<normalization factor*/
     unsigned int gpuid;            /**<positive integer denotes the 1st/2nd/... OpenCL or CUDA devices, 0xFFFFFFFF for CPU only*/
     int compute;                   /**<0: sse, 1: opencl or 2: cuda*/

@@ -196,7 +196,8 @@ void mmc_run_cl(mcconfig* cfg, tetmesh* mesh, raytracer* tracer) {
         (int)(mesh->prop + 1 + cfg->isextdet),  /* srcpropoffset */
         (uint)cfg->isnodalmua,
         (uint)cfg->isnodalmusp,
-        0.f   /* fixedscale, set below */
+        0.f,  /* fixedscale, set below */
+        (uint)(cfg->autopilot == 1)   /* dynload: -A 0 and -A 2 keep the static photon split, reproducible with a fixed seed */
     };
 
     MCXReporter reporter = {0.f, 0};
@@ -560,7 +561,8 @@ void mmc_run_cl(mcconfig* cfg, tetmesh* mesh, raytracer* tracer) {
 
         /* -cl-unsafe-math-optimizations, but not -cl-fast-relaxed-math: the latter implies
          * -cl-finite-math-only, and the ray-tetrahedron test relies on inf; autopilot off
-         * (-A 0) keeps strict math for reproducible runs */
+         * (-A 0) keeps strict math for runs comparable across devices; -A 2 keeps fast math,
+         * which gives the same results on the same device and driver */
         if (cfg->optlevel >= 1) {
             snprintf(opt, MAX_JIT_OPT_LEN - strlen(opt), "%s ", cfg->autopilot ? "-cl-mad-enable -cl-unsafe-math-optimizations -DMCX_USE_NATIVE" : "-cl-mad-enable -DMCX_USE_NATIVE");
         }

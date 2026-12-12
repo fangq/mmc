@@ -88,8 +88,9 @@ MMC v2026 adds the below key features
   on 16 threads), the OpenCL kernel is built with `-cl-unsafe-math-optimizations`
   (1.14-1.16x) and photons are dispatched dynamically in the OpenCL/CUDA kernels
   (1.02-1.06x); because of the dynamic scheduling, multi-threaded runs with the same
-  seed agree statistically but are not bit-reproducible, use a single thread
-  (`OMP_NUM_THREADS=1`) on the CPU to reproduce a run exactly
+  seed agree statistically but are not bit-reproducible; `-A 2` (or `-A 0`) keeps
+  the static photon split, which, with the exact 64-bit fixed-point output sums,
+  reproduces a run bit by bit on the same device (GPU) or thread count (CPU)
 * the OptiX-based RT-MMC now supports all source types, multiple sources, detected
   photons, trajectories (`-D M`), adjoint Jacobians and surface-only meshes
 * implicit MMC (node/edge/face ROIs and `Mesh.MeshROIPrim`) now also runs on the
@@ -631,7 +632,7 @@ mmc -Q dmmc-cube60 -n 1e7
 | `-H num`, `--maxdetphoton` | the most detected photons kept |
 | `-S 1/0`, `--save2pt` | save the volume output (1) or skip it (0) |
 | `--dumpjson [file]` | print (or save) the complete input, mesh included, as one JSON file |
-| `-A 1/0`, `--autopilot` | let mmc choose the GPU thread count, with fast math on OpenCL (1), or use `-t`/`-T` (0) |
+| `-A 1/2/0`, `--autopilot` | let mmc choose the GPU thread count and dispatch photons dynamically, with fast math on OpenCL (1); choose the thread count but split photons statically, reproducible with a fixed seed on the same device or CPU thread count (2); or use `-t`/`-T` with strict math (0) |
 | `--kernel file.cl` | a custom OpenCL kernel (`--atomic` is deprecated and ignored: accumulation is always atomic) |
 | `-D flags`, `--debug` | debug output: `P` progress bar, `T` timing, `M` trajectories, and ray-tracing details (`S`, `C`, `B`, `W`, `D`, `I`, `O`, `X`, `A`, `R`, `E`) |
 | `--debugphoton n` | print the debug output for photon n only |

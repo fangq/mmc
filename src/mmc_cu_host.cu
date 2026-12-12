@@ -323,7 +323,8 @@ void mmc_run_simulation(mcconfig* cfg, tetmesh* mesh, raytracer* tracer, GPUInfo
         (int)(mesh->prop + 1 + cfg->isextdet),  /* srcpropoffset: gmed index where extra sources start */
         (uint)cfg->isnodalmua,
         (uint)cfg->isnodalmusp,
-        0.f   /* fixedscale, set below */
+        0.f,  /* fixedscale, set below */
+        (uint)(cfg->autopilot == 1)   /* dynload: -A 0 and -A 2 keep the static photon split, reproducible with a fixed seed */
     };
 
     /** 64-bit fixed-point output sums (USE_FIXEDPOINT), see mmc_deposit() */

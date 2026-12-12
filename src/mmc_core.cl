@@ -356,6 +356,7 @@ typedef struct MMC_ALIGN(16) MMC_Parameter {
     uint   isnodalmua;             /**< 1: read mua per-element from gnodemua centroid (DOT recon); CUDA only */
     uint   isnodalmusp;            /**< 1: read musp per-element from gnodemusp centroid (RF DOT recon); CUDA only */
     float  fixedscale;             /**< USE_FIXEDPOINT: integer units per unit of output, a power of 2 */
+    uint   dynload;                /**< 1: dynamic photon dispatch within a block (-A 1); 0: the static split (-A 0/2) */
 } MCXParam;
 
 typedef struct MMC_ALIGN(4) MMC_Reporter {
@@ -2655,10 +2656,11 @@ __kernel MMC_LAUNCH_BOUNDS void mmc_main_loop(const int nphoton, const int ophot
      * static photons-per-thread split every warp waits for its unluckiest lane. The
      * threads of a block instead draw the next photon of the block's (unchanged) id
      * range from a shared counter. Replay keeps the static split, which pairs each
-     * thread with the photons whose seeds it reads. With at most one photon per thread
-     * (nphoton == 0, as in the step-by-step tests) or one thread per block (-A 0 -T 1)
-     * there is nothing to balance, and the static split keeps runs deterministic. */
-    const int isdynamic = (GPU_PARAM(gcfg, seed) != SEED_FROM_FILE && get_local_size(0) > 1 && nphoton > 0);
+     * thread with the photons whose seeds it reads, and -A 0/2 keep it so that a fixed seed
+     * reproduces a run: each thread runs the same photons with the same random numbers. With
+     * at most one photon per thread (nphoton == 0, as in the step-by-step tests) or one thread
+     * per block there is nothing to balance. */
+    const int isdynamic = (gcfg->dynload && GPU_PARAM(gcfg, seed) != SEED_FROM_FILE && get_local_size(0) > 1 && nphoton > 0);
     const int gstart = idx - get_local_id(0);
     const int blockstart = gstart * nphoton + MIN(gstart, ophoton);
     const int blocktotal = get_local_size(0) * nphoton + MIN((ophoton > gstart ? ophoton - gstart : 0), (int)get_local_size(0));
