@@ -116,6 +116,7 @@ typedef struct PRE_ALIGN(32) GPU_mcconfig {
     cl_int    srcpropoffset;        /**< gproperty index where extra sources start (= prop+1+isextdet) */
     cl_uint   isnodalmua;           /**< 1: read mua per-element from gnodemua centroid (DOT recon); CUDA only */
     cl_uint   isnodalmusp;          /**< 1: read musp per-element from gnodemusp centroid (RF DOT recon); CUDA only */
+    cl_float  fixedscale;           /**< USE_FIXEDPOINT: integer units per unit of output, a power of 2; 0: float sums */
 } MCXParam POST_ALIGN(32);
 
 typedef struct POST_ALIGN(32) GPU_reporter {

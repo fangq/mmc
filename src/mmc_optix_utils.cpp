@@ -129,6 +129,12 @@ void optix_run_simulation(mcconfig* cfg, tetmesh* mesh, raytracer* tracer, GPUIn
     /* the launched and escaped energy sums of each pattern follow the output grids, see saveEnergy */
     float* energybuf = optixcfg.outputHostBuffer + optixcfg.outputBufferSize - 4 * cfg->srcnum;
     double energy[2] = {0.0, 0.0};
+#ifdef USE_FIXEDPOINT
+    /* 64-bit fixed-point sums: [tot, esc] per pattern, after one (or for RF, two) output planes */
+    long long* qbuf = (long long*)optixcfg.outputHostBuffer;
+    long long* qenergy = (long long*)energybuf;
+    double fixedscale = optixcfg.launchParams.fixedscale;
+#endif
 
     if (cfg->energytot == NULL) {
         cfg->energytot = (double*)calloc(cfg->srcnum, sizeof(double));
@@ -136,7 +142,11 @@ void optix_run_simulation(mcconfig* cfg, tetmesh* mesh, raytracer* tracer, GPUIn
     }
 
     for (int j = 0; j < cfg->srcnum; j++) {
+#ifdef USE_FIXEDPOINT
+        double etot = qenergy[j * 2] / fixedscale, eesc = qenergy[j * 2 + 1] / fixedscale;
+#else
         double etot = (double)energybuf[j * 4] + energybuf[j * 4 + 2], eesc = (double)energybuf[j * 4 + 1] + energybuf[j * 4 + 3];
+#endif
         cfg->energytot[j] += etot;
         cfg->energyesc[j] += eesc;
         energy[0] += etot;
@@ -192,9 +202,14 @@ void optix_run_simulation(mcconfig* cfg, tetmesh* mesh, raytracer* tracer, GPUIn
 
     for (size_t i = 0; i < fieldlen_o; i++) {
         // combine real double-buffer outputs
+#ifdef USE_FIXEDPOINT
+        #pragma omp atomic
+        mesh->weight[i] += qbuf[i] / fixedscale;
+#else
         #pragma omp atomic
         mesh->weight[i] += optixcfg.outputHostBuffer[i] +
                            optixcfg.outputHostBuffer[i + fieldlen_o];
+#endif
     }
 
     /* RF forward: store imaginary part in exportadjoint */
@@ -204,9 +219,14 @@ void optix_run_simulation(mcconfig* cfg, tetmesh* mesh, raytracer* tracer, GPUIn
         }
 
         for (size_t i = 0; i < fieldlen_o; i++) {
+#ifdef USE_FIXEDPOINT
+            #pragma omp atomic
+            cfg->exportadjoint[i] += (float)(qbuf[i + fieldlen_o] / fixedscale);
+#else
             #pragma omp atomic
             cfg->exportadjoint[i] += optixcfg.outputHostBuffer[i + fieldlen_o * 2] +
                                      optixcfg.outputHostBuffer[i + fieldlen_o * 3];
+#endif
         }
     }
 
@@ -462,6 +482,9 @@ void prepLaunchParams(mcconfig* cfg, tetmesh* mesh, GPUInfo* gpu,
     // output buffer (single precision); 4x for RF (re1, re2, im1, im2)
     int isrfforward = (cfg->omega > 0.f && cfg->seed != SEED_FROM_FILE);
     optixcfg->outputBufferSize = optixcfg->launchParams.crop0.w * (isrfforward ? 4 : 2) + 4 * cfg->srcnum;  /* + the energy sums */
+#ifdef USE_FIXEDPOINT
+    optixcfg->launchParams.fixedscale = (float)mesh_fixedscale(cfg, mesh);
+#endif
     optixcfg->outputHostBuffer = (float*)calloc(optixcfg->outputBufferSize, sizeof(float));
     optixcfg->outputBuffer.alloc_and_upload(optixcfg->outputHostBuffer,
                                             optixcfg->outputBufferSize);

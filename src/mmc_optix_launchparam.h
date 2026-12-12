@@ -110,6 +110,7 @@ typedef struct __align__(16) MMC_Parameter {
     CUdeviceptr photonidbuffer;    /**< per-thread index of the current photon, for the trajectory records */
     int savetraj;                  /**< 1 to save the photon trajectories (-D M) */
     int maxjumpdebug;              /**< the number of trajectory records the buffer holds */
+    float fixedscale;              /**< USE_FIXEDPOINT: integer units per unit of output, a power of 2 */
 
     Medium medium[MAX_OPTIX_PROP];
 } MMCParam;

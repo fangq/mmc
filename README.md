@@ -436,6 +436,10 @@ make optixmex / optixoct    # MMCLAB with cuda and optix
 make unittest               # host unit tests
 ```
 
+Every build sums the output as exact 64-bit fixed-point integers (`-DUSE_FIXEDPOINT`),
+which do not depend on the order of the atomic additions; `make floatsum` (or
+`cmake -DUSE_FIXEDPOINT=OFF`) builds the float sums of the releases before v2026.
+An OpenCL device without 64-bit integer atomics falls back to the float sums.
 `make sse`, `make omp` and `make release` build CPU-only variants, and
 `make ... -f makefile_sfmt` uses the SFMT random number generator. CMake works too
 (`cmake -S src -B build [-DBUILD_CUDA=ON]`), and is what PMMC uses:

@@ -3199,3 +3199,62 @@ void mesh_mergesrcslots(tetmesh* mesh, mcconfig* cfg) {
         }
     }
 }
+
+/**
+ * @brief The scale of the 64-bit fixed-point output sums (USE_FIXEDPOINT): integer units per unit of output
+ *
+ * A power of 2 chosen so that no output element can overflow: the most one element can receive in one run,
+ * times 2. The energy output receives at most the launched weight; the other outputs, the weight times the
+ * longest path (mesh units), and per scattering event for the replayed WP output. In a forward run where
+ * every medium absorbs, a photon's weight decays along its path, so its weighted path is at most 1/mua_min
+ * (2/mua_min allows for Russian roulette); replayed weights do not decay, and the nodal mua of a
+ * reconstruction is not in the media list, so those keep the longest path. The same bound as mcx.
+ *
+ * @param[in] cfg: the simulation configuration
+ * @param[in] mesh: the mesh, for the media
+ * @return the scale; the same for every backend, so their fixed-point sums agree
+ */
+double mesh_fixedscale(mcconfig* cfg, tetmesh* mesh) {
+    double nmin = 1.0, musmax = 0.0, muamin = 1e30, wmax = 1.0, lmax, lpath, k = 1.0;
+    int i;
+    size_t j;
+
+    for (i = 1; i <= mesh->prop; i++) {
+        musmax = MAX(musmax, (double)mesh->med[i].mus);
+        muamin = MIN(muamin, (double)mesh->med[i].mua);
+
+        if (mesh->med[i].n > 0.f) {
+            nmin = MIN(nmin, (double)mesh->med[i].n);
+        }
+    }
+
+    /* the photon timer advances by L*n*R_C0, L in mesh units, and stops at tend */
+    lmax = cfg->tend / (R_C0 * nmin);
+    lpath = (cfg->seed != SEED_FROM_FILE && muamin > 0.0 && !cfg->isnodalmua) ? MIN(lmax, 2.0 / muamin) : lmax;
+
+    if (cfg->srctype == stPattern && cfg->srcpattern) {
+        size_t patlen = (size_t)cfg->srcparam1.w * (size_t)cfg->srcparam2.w * (size_t)cfg->srcnum;
+
+        for (j = 0; j < patlen; j++) {
+            wmax = MAX(wmax, fabs((double)cfg->srcpattern[j]));
+        }
+    }
+
+    for (i = 0; cfg->srcdata && i < cfg->extrasrclen; i++) {
+        wmax = MAX(wmax, fabs((double)cfg->srcdata[i].srcpos.w));
+    }
+
+    for (j = 0; cfg->seed == SEED_FROM_FILE && cfg->replayweight && j < cfg->nphoton; j++) {
+        wmax = MAX(wmax, fabs((double)cfg->replayweight[j]));
+    }
+
+    if (cfg->outputtype != otEnergy) {
+        k = lpath * ((cfg->outputtype == otWP || cfg->outputtype == otRFmus) ? MAX(1.0, lmax * musmax) : 1.0);
+    }
+
+    /* the CPU node-based output (-M s with basisorder 1) gives each of the 4 nodes of an element up to
+       twice the element deposit (the barycentric weights of both segment ends) */
+    k *= (cfg->basisorder ? 2.0 : 1.0);
+
+    return exp2(floor(log2(4.611686018427388e18 / ((double)cfg->nphoton * wmax * MAX(k, 1.0) * 2.0))));
+}

@@ -355,6 +355,7 @@ typedef struct MMC_ALIGN(16) MMC_Parameter {
     int    srcpropoffset;          /**< gmed[] index where extra sources start (= prop+1+isextdet) */
     uint   isnodalmua;             /**< 1: read mua per-element from gnodemua centroid (DOT recon); CUDA only */
     uint   isnodalmusp;            /**< 1: read musp per-element from gnodemusp centroid (RF DOT recon); CUDA only */
+    float  fixedscale;             /**< USE_FIXEDPOINT: integer units per unit of output, a power of 2 */
 } MCXParam;
 
 typedef struct MMC_ALIGN(4) MMC_Reporter {
@@ -520,6 +521,64 @@ __device__ inline float atomicadd(volatile __global float* address, const float 
 
 #endif
 
+
+#ifdef USE_FIXEDPOINT
+#ifndef __NVCC__
+    #pragma OPENCL EXTENSION cl_khr_int64_base_atomics : enable
+    typedef long mmc_int64;
+    #define MMC_FLOAT_AS_UINT(v)  as_uint(v)
+    #define MMC_FIXED_ADD(p,q)    atom_add((volatile __global ulong*)(p), (ulong)(q))
+#else
+    typedef long long mmc_int64;
+    #define MMC_FLOAT_AS_UINT(v)  __float_as_uint(v)
+    #define MMC_FIXED_ADD(p,q)    atomicAdd((unsigned long long*)(p), (unsigned long long)(q))
+#endif
+
+/**
+ * @brief Add v to the i-th 64-bit fixed-point integer of buf, in units of 1/scale
+ *
+ * Integer sums are exact and do not depend on the order of the additions, so they replace the float
+ * double-buffer (MAX_ACCUM). A hashed dither makes the rounding to 1/scale unbiased, so deposits
+ * smaller than one unit are not lost; it uses no random numbers, so photon paths are unchanged.
+ * The same as mcx_accum() in mcx.
+ */
+__device__ inline void mmc_fixedadd(__global float* buf, uint i, float v, float scale) {
+    float x = v * scale, n = floor(x);
+    uint h = (MMC_FLOAT_AS_UINT(v) ^ i) * 0x9E3779B1u;
+    h = (h ^ (h >> 15)) * 0x85EBCA77u;
+    MMC_FIXED_ADD((__global mmc_int64*)buf + i, (mmc_int64)n + (((h ^ (h >> 13)) * 2.3283064e-10f) < x - n));
+}
+#endif
+
+/**
+ * @brief Add v to output element i of the real plane, or (im=1) of the RF imaginary plane
+ *
+ * With USE_FIXEDPOINT, the output buffer holds one 64-bit integer per element and plane, the
+ * imaginary plane after the real one; otherwise, a float and its MAX_ACCUM overflow float, and
+ * for RF, the imaginary pair after them.
+ */
+__device__ inline void mmc_deposit(__global float* weight, uint i, float v, int im, __constant MCXParam* gcfg) {
+#ifdef USE_FIXEDPOINT
+    mmc_fixedadd(weight, i + (im ? gcfg->crop0.w : 0u), v, gcfg->fixedscale);
+#else
+
+    if (im) {
+        atomicadd(weight + i + gcfg->crop0.w * 2, v);
+        return;
+    }
+
+    float oldval = atomicadd(weight + i, v);
+
+    if (oldval > MAX_ACCUM) {
+        if (atomicadd(weight + i, -oldval) < 0.0f) {
+            atomicadd(weight + i, oldval);
+        } else {
+            atomicadd(weight + i + gcfg->crop0.w, oldval);
+        }
+    }
+
+#endif
+}
 
 __device__ void clearpath(__local float* p, int len) {
     int i;
@@ -1306,33 +1365,17 @@ __device__ float branchless_badouel_raytet(ray* r, __constant MCXParam* gcfg, __
 
                     if (r->oldweight > 0.f) {
                         if ((GPU_PARAM(gcfg, srctype) != stPattern) + (GPU_PARAM(gcfg, srcnum) == 1)) {
-                            float oldval = atomicadd(weight + r->oldidx, r->oldweight);
-
-                            if (oldval > MAX_ACCUM) {
-                                if (atomicadd(weight + r->oldidx, -oldval) < 0.0f) {
-                                    atomicadd(weight + r->oldidx, oldval);
-                                } else {
-                                    atomicadd(weight + r->oldidx + gcfg->crop0.w, oldval);
-                                }
-                            }
+                            mmc_deposit(weight, r->oldidx, r->oldweight, 0, gcfg);
 
                             /* RF imag part lives at +2*crop0.w (matches rtBLBadouelGrid). */
                             if (IS_RF) {
-                                atomicadd(weight + r->oldidx + gcfg->crop0.w * 2, r->oldweight_im);
+                                mmc_deposit(weight, r->oldidx, r->oldweight_im, 1, gcfg);
                             }
 
                         } else if (GPU_PARAM(gcfg, srctype) == stPattern) {
 
                             for (int pidx = 0; pidx < GPU_PARAM(gcfg, srcnum); pidx++) {
-                                float oldval = atomicadd(weight + r->oldidx * GPU_PARAM(gcfg, srcnum) + pidx, r->oldweight * ppath[GPU_PARAM(gcfg, reclen) + pidx]);
-
-                                if (oldval > MAX_ACCUM) {
-                                    if (atomicadd(weight + r->oldidx * GPU_PARAM(gcfg, srcnum) + pidx, -oldval) < 0.0f) {
-                                        atomicadd(weight + r->oldidx * GPU_PARAM(gcfg, srcnum) + pidx, oldval);
-                                    } else {
-                                        atomicadd(weight + r->oldidx * GPU_PARAM(gcfg, srcnum) + pidx + gcfg->crop0.w, oldval);
-                                    }
-                                }
+                                mmc_deposit(weight, r->oldidx * GPU_PARAM(gcfg, srcnum) + pidx, r->oldweight * ppath[GPU_PARAM(gcfg, reclen) + pidx], 0, gcfg);
 
                             }
 
@@ -1354,32 +1397,16 @@ __device__ float branchless_badouel_raytet(ray* r, __constant MCXParam* gcfg, __
 
                     if ((GPU_PARAM(gcfg, srctype) != stPattern) + (GPU_PARAM(gcfg, srcnum) == 1)) {
 
-                        float oldval = atomicadd(weight + newidx, r->oldweight);
-
-                        if (oldval > MAX_ACCUM) {
-                            if (atomicadd(weight + newidx, -oldval) < 0.0f) {
-                                atomicadd(weight + newidx, oldval);
-                            } else {
-                                atomicadd(weight + newidx + gcfg->crop0.w, oldval);
-                            }
-                        }
+                        mmc_deposit(weight, newidx, r->oldweight, 0, gcfg);
 
                         if (IS_RF) {
-                            atomicadd(weight + newidx + gcfg->crop0.w * 2, r->oldweight_im);
+                            mmc_deposit(weight, newidx, r->oldweight_im, 1, gcfg);
                         }
 
                     } else if (GPU_PARAM(gcfg, srctype) == stPattern) {
 
                         for (int pidx = 0; pidx < GPU_PARAM(gcfg, srcnum); pidx++) {
-                            float oldval = atomicadd(weight + newidx * GPU_PARAM(gcfg, srcnum) + pidx, r->oldweight * ppath[GPU_PARAM(gcfg, reclen) + pidx]);
-
-                            if (oldval > MAX_ACCUM) {
-                                if (atomicadd(weight + newidx * GPU_PARAM(gcfg, srcnum) + pidx, -oldval) < 0.0f) {
-                                    atomicadd(weight + newidx * GPU_PARAM(gcfg, srcnum) + pidx, oldval);
-                                } else {
-                                    atomicadd(weight + newidx * GPU_PARAM(gcfg, srcnum) + pidx + gcfg->crop0.w, oldval);
-                                }
-                            }
+                            mmc_deposit(weight, newidx * GPU_PARAM(gcfg, srcnum) + pidx, r->oldweight * ppath[GPU_PARAM(gcfg, reclen) + pidx], 0, gcfg);
 
                         }
 
@@ -1482,33 +1509,17 @@ __device__ float branchless_badouel_raytet(ray* r, __constant MCXParam* gcfg, __
 
                         if ((GPU_PARAM(gcfg, srctype) != stPattern) + (GPU_PARAM(gcfg, srcnum) == 1) || GPU_PARAM(gcfg, srcid) < 0) {
 
-                            float oldval = atomicadd(weight + r->oldidx, r->oldweight);
-
-                            if (oldval > MAX_ACCUM) {
-                                if (atomicadd(weight + r->oldidx, -oldval) < 0.0f) {
-                                    atomicadd(weight + r->oldidx, oldval);
-                                } else {
-                                    atomicadd(weight + r->oldidx + gcfg->crop0.w, oldval);
-                                }
-                            }
+                            mmc_deposit(weight, r->oldidx, r->oldweight, 0, gcfg);
 
                             /* RF imaginary part into buffer at +2*crop0.w */
                             if (IS_RF) {
-                                atomicadd(weight + r->oldidx + gcfg->crop0.w * 2, r->oldweight_im);
+                                mmc_deposit(weight, r->oldidx, r->oldweight_im, 1, gcfg);
                             }
 
                         } else if (GPU_PARAM(gcfg, srctype) == stPattern) {
 
                             for (int pidx = 0; pidx < GPU_PARAM(gcfg, srcnum); pidx++) {
-                                float oldval = atomicadd(weight + r->oldidx * GPU_PARAM(gcfg, srcnum) + pidx, r->oldweight * ppath[GPU_PARAM(gcfg, reclen) + pidx]);
-
-                                if (oldval > MAX_ACCUM) {
-                                    if (atomicadd(weight + r->oldidx * GPU_PARAM(gcfg, srcnum) + pidx, -oldval) < 0.0f) {
-                                        atomicadd(weight + r->oldidx * GPU_PARAM(gcfg, srcnum) + pidx, oldval);
-                                    } else {
-                                        atomicadd(weight + r->oldidx * GPU_PARAM(gcfg, srcnum) + pidx + gcfg->crop0.w, oldval);
-                                    }
-                                }
+                                mmc_deposit(weight, r->oldidx * GPU_PARAM(gcfg, srcnum) + pidx, r->oldweight * ppath[GPU_PARAM(gcfg, reclen) + pidx], 0, gcfg);
 
                             }
 
@@ -1529,33 +1540,17 @@ __device__ float branchless_badouel_raytet(ray* r, __constant MCXParam* gcfg, __
 
                         if ((GPU_PARAM(gcfg, srctype) != stPattern) + (GPU_PARAM(gcfg, srcnum) == 1) || GPU_PARAM(gcfg, srcid) < 0) {
 
-                            float oldval = atomicadd(weight + newidx, r->oldweight);
-
-                            if (oldval > MAX_ACCUM) {
-                                if (atomicadd(weight + newidx, -oldval) < 0.0f) {
-                                    atomicadd(weight + newidx, oldval);
-                                } else {
-                                    atomicadd(weight + newidx + gcfg->crop0.w, oldval);
-                                }
-                            }
+                            mmc_deposit(weight, newidx, r->oldweight, 0, gcfg);
 
                             /* RF imaginary part */
                             if (IS_RF) {
-                                atomicadd(weight + newidx + gcfg->crop0.w * 2, r->oldweight_im);
+                                mmc_deposit(weight, newidx, r->oldweight_im, 1, gcfg);
                             }
 
                         } else if (GPU_PARAM(gcfg, srctype) == stPattern) {
 
                             for (int pidx = 0; pidx < GPU_PARAM(gcfg, srcnum); pidx++) {
-                                float oldval = atomicadd(weight + newidx * GPU_PARAM(gcfg, srcnum) + pidx, r->oldweight * ppath[GPU_PARAM(gcfg, reclen) + pidx]);
-
-                                if (oldval > MAX_ACCUM) {
-                                    if (atomicadd(weight + newidx * GPU_PARAM(gcfg, srcnum) + pidx, -oldval) < 0.0f) {
-                                        atomicadd(weight + newidx * GPU_PARAM(gcfg, srcnum) + pidx, oldval);
-                                    } else {
-                                        atomicadd(weight + newidx * GPU_PARAM(gcfg, srcnum) + pidx + gcfg->crop0.w, oldval);
-                                    }
-                                }
+                                mmc_deposit(weight, newidx * GPU_PARAM(gcfg, srcnum) + pidx, r->oldweight * ppath[GPU_PARAM(gcfg, reclen) + pidx], 0, gcfg);
 
                             }
 
@@ -2515,7 +2510,11 @@ __device__ void onephoton(unsigned int id, __local float* ppath, __constant MCXP
                 if (GPU_PARAM(gcfg, issaveref) && r.eid < 0 && dref) {
                     int tshift = MIN(max((int)((r.photontimer - gcfg->tstart) * GPU_PARAM(gcfg, Rtstep)), 0), (int)GPU_PARAM(gcfg, maxgate) - 1) * GPU_PARAM(gcfg, nf);
                     /* many threads exit through the same faces near the source; a plain += loses updates */
+#ifdef USE_FIXEDPOINT
+                    mmc_fixedadd(dref, ((-r.eid) - 1) + tshift, r.weight, gcfg->fixedscale);
+#else
                     atomicadd(dref + ((-r.eid) - 1) + tshift, r.weight);
+#endif
                 }
 
 #endif

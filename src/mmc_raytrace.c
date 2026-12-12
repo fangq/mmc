@@ -54,6 +54,35 @@
     #define JUST_BELOW_ONE  0.9998f          /**<  used to clamp pattern index to avoid overflow */
 #endif
 
+/**
+ * @brief Add v to buf[i] atomically: with USE_FIXEDPOINT, as a 64-bit fixed-point integer in units of
+ * 1/scale, stored in the 8 bytes of the double and converted by mesh_fixedtodouble() after the run;
+ * otherwise, as a double
+ *
+ * Integer sums are exact and do not depend on the order of the additions. A hashed dither makes the
+ * rounding unbiased; it uses no random numbers, so photon paths are unchanged (see mmc_fixedadd()
+ * in mmc_core.cl).
+ */
+static inline void mesh_accum(double* buf, size_t i, double v, double scale) {
+#ifdef USE_FIXEDPOINT
+    double x = v * scale, n = floor(x);
+    float fv = (float)v;
+    unsigned int h;
+    long long q;
+
+    memcpy(&h, &fv, sizeof(h));
+    h = (h ^ (unsigned int)i) * 0x9E3779B1u;
+    h = (h ^ (h >> 15)) * 0x85EBCA77u;
+    q = (long long)n + (((h ^ (h >> 13)) * 2.3283064365386963e-10) < x - n);
+    #pragma omp atomic
+    ((long long*)buf)[i] += q;
+#else
+    (void)scale;
+    #pragma omp atomic
+    buf[i] += v;
+#endif
+}
+
 /* a replay deposits the whole path of a photon in the time gate of its detection (the Jacobian of
    the measurement in that gate), also the part before the time window */
 static inline int mmc_is_replay_map(const mcconfig* cfg) {
@@ -470,14 +499,12 @@ float plucker_raytet(ray* r, raytracer* tracer, mcconfig* cfg, visitor* visit) {
 
             if (cfg->mcmethod == mmMCX && tracer->mesh->type[eid] > 0 && (r->photontimer >= cfg->tstart || mmc_is_replay_map(cfg))) { /* no fluence in non-tissue (label<=0) elements, as mcx never deposits in label-0 voxels, nor before the time window except in a replay */
                 if (cfg->srctype != stPattern || cfg->srcnum == 1) {
-                    #pragma omp atomic
-                    tracer->mesh->weight[eid + tshift] += ww;
+                    mesh_accum(tracer->mesh->weight, eid + tshift, ww, tracer->mesh->fixedscale);
                 } else if (cfg->srctype == stPattern) { // must be pattern and srcnum more than 1
                     int pidx; // pattern index
 
                     for (pidx = 0; pidx < cfg->srcnum; pidx++) {
-                        #pragma omp atomic
-                        tracer->mesh->weight[(eid + tshift)*cfg->srcnum + pidx] += ww * cfg->srcpattern[r->posidx * cfg->srcnum + pidx];
+                        mesh_accum(tracer->mesh->weight, (eid + tshift)*cfg->srcnum + pidx, ww * cfg->srcpattern[r->posidx * cfg->srcnum + pidx], tracer->mesh->fixedscale);
                     }
                 }
             }
@@ -524,16 +551,14 @@ float plucker_raytet(ray* r, raytracer* tracer, mcconfig* cfg, visitor* visit) {
                     if (cfg->mcmethod == mmMCX && tracer->mesh->type[eid] > 0 && (r->photontimer >= cfg->tstart || mmc_is_replay_map(cfg))) {
                         if (cfg->srctype != stPattern || cfg->srcnum == 1) {
                             for (i = 0; i < 4; i++) {
-                                #pragma omp atomic
-                                tracer->mesh->weight[ee[i] - 1 + tshift] += ww * (baryp0[i] + baryout[i]);
+                                mesh_accum(tracer->mesh->weight, ee[i] - 1 + tshift, ww * (baryp0[i] + baryout[i]), tracer->mesh->fixedscale);
                             }
                         } else if (cfg->srctype == stPattern) { // must be pattern and srcnum more than 1
                             int pidx; // pattern index
 
                             for (pidx = 0; pidx < cfg->srcnum; pidx++) {
                                 for (i = 0; i < 4; i++) {
-                                    #pragma omp atomic
-                                    tracer->mesh->weight[(ee[i] - 1 + tshift)*cfg->srcnum + pidx] += ww * cfg->srcpattern[r->posidx * cfg->srcnum + pidx] * (baryp0[i] + baryout[i]);
+                                    mesh_accum(tracer->mesh->weight, (ee[i] - 1 + tshift)*cfg->srcnum + pidx, ww * cfg->srcpattern[r->posidx * cfg->srcnum + pidx] * (baryp0[i] + baryout[i]), tracer->mesh->fixedscale);
                                 }
                             }
                         }
@@ -806,14 +831,12 @@ float havel_raytet(ray* r, raytracer* tracer, mcconfig* cfg, visitor* visit) {
             if (cfg->mcmethod == mmMCX && tracer->mesh->type[eid] > 0 && (r->photontimer >= cfg->tstart || mmc_is_replay_map(cfg))) {
                 if (!cfg->basisorder) {
                     if (cfg->srctype != stPattern || cfg->srcnum == 1) {
-                        #pragma omp atomic
-                        tracer->mesh->weight[eid + tshift] += ww;
+                        mesh_accum(tracer->mesh->weight, eid + tshift, ww, tracer->mesh->fixedscale);
                     } else if (cfg->srctype == stPattern) { // must be pattern and srcnum more than 1
                         int pidx; // pattern index
 
                         for (pidx = 0; pidx < cfg->srcnum; pidx++) {
-                            #pragma omp atomic
-                            tracer->mesh->weight[(eid + tshift)*cfg->srcnum + pidx] += ww * cfg->srcpattern[r->posidx * cfg->srcnum + pidx];
+                            mesh_accum(tracer->mesh->weight, (eid + tshift)*cfg->srcnum + pidx, ww * cfg->srcpattern[r->posidx * cfg->srcnum + pidx], tracer->mesh->fixedscale);
                         }
                     }
                 } else {
@@ -822,16 +845,14 @@ float havel_raytet(ray* r, raytracer* tracer, mcconfig* cfg, visitor* visit) {
 
                     if (cfg->srctype != stPattern || cfg->srcnum == 1) {
                         for (j = 0; j < 4; j++) {
-                            #pragma omp atomic
-                            tracer->mesh->weight[ee[j] - 1 + tshift] += barypout[j];
+                            mesh_accum(tracer->mesh->weight, ee[j] - 1 + tshift, barypout[j], tracer->mesh->fixedscale);
                         }
                     } else if (cfg->srctype == stPattern) {
                         int pidx; // pattern index
 
                         for (pidx = 0; pidx < cfg->srcnum; pidx++) {
                             for (j = 0; j < 4; j++) {
-                                #pragma omp atomic
-                                tracer->mesh->weight[(ee[j] - 1 + tshift)*cfg->srcnum + pidx] += barypout[j] * cfg->srcpattern[r->posidx * cfg->srcnum + pidx];
+                                mesh_accum(tracer->mesh->weight, (ee[j] - 1 + tshift)*cfg->srcnum + pidx, barypout[j] * cfg->srcpattern[r->posidx * cfg->srcnum + pidx], tracer->mesh->fixedscale);
                             }
                         }
                     }
@@ -988,14 +1009,12 @@ float badouel_raytet(ray* r, raytracer* tracer, mcconfig* cfg, visitor* visit) {
 
             if (cfg->mcmethod == mmMCX && tracer->mesh->type[eid] > 0 && (r->photontimer >= cfg->tstart || mmc_is_replay_map(cfg))) {
                 if (!cfg->basisorder) {
-                    #pragma omp atomic
-                    tracer->mesh->weight[eid + tshift] += ww;
+                    mesh_accum(tracer->mesh->weight, eid + tshift, ww, tracer->mesh->fixedscale);
                 } else {
                     ww *= 1.f / 3.f;
 
                     for (i = 0; i < 3; i++) {
-                        #pragma omp atomic
-                        tracer->mesh->weight[ee[out[faceidx][i]] - 1 + tshift] += ww;
+                        mesh_accum(tracer->mesh->weight, ee[out[faceidx][i]] - 1 + tshift, ww, tracer->mesh->fixedscale);
                     }
                 }
             }
@@ -1660,8 +1679,7 @@ float branchless_badouel_raytet(ray* r, raytracer* tracer, mcconfig* cfg, visito
 
                         if (newidx != r->oldidx) {
                             if (cfg->srctype != stPattern || cfg->srcnum == 1) {
-                                #pragma omp atomic
-                                tracer->mesh->weight[r->oldidx] += r->oldweight;
+                                mesh_accum(tracer->mesh->weight, r->oldidx, r->oldweight, tracer->mesh->fixedscale);
 
                                 if (isrf) {
                                     #pragma omp atomic
@@ -1669,8 +1687,7 @@ float branchless_badouel_raytet(ray* r, raytracer* tracer, mcconfig* cfg, visito
                                 }
                             } else if (cfg->srctype == stPattern) {
                                 for (pidx = 0; pidx < cfg->srcnum; pidx++) {
-                                    #pragma omp atomic
-                                    tracer->mesh->weight[r->oldidx * cfg->srcnum + pidx] += r->oldweight * cfg->srcpattern[r->posidx * cfg->srcnum + pidx];
+                                    mesh_accum(tracer->mesh->weight, r->oldidx * cfg->srcnum + pidx, r->oldweight * cfg->srcpattern[r->posidx * cfg->srcnum + pidx], tracer->mesh->fixedscale);
                                 }
                             }
 
@@ -1684,8 +1701,7 @@ float branchless_badouel_raytet(ray* r, raytracer* tracer, mcconfig* cfg, visito
 
                         if (r->faceid == -2 || !r->isend) {
                             if (cfg->srctype != stPattern || cfg->srcnum == 1) {
-                                #pragma omp atomic
-                                tracer->mesh->weight[newidx] += r->oldweight;
+                                mesh_accum(tracer->mesh->weight, newidx, r->oldweight, tracer->mesh->fixedscale);
 
                                 if (isrf) {
                                     #pragma omp atomic
@@ -1693,8 +1709,7 @@ float branchless_badouel_raytet(ray* r, raytracer* tracer, mcconfig* cfg, visito
                                 }
                             } else if (cfg->srctype == stPattern) {
                                 for (pidx = 0; pidx < cfg->srcnum; pidx++) {
-                                    #pragma omp atomic
-                                    tracer->mesh->weight[newidx * cfg->srcnum + pidx] += r->oldweight * cfg->srcpattern[r->posidx * cfg->srcnum + pidx];
+                                    mesh_accum(tracer->mesh->weight, newidx * cfg->srcnum + pidx, r->oldweight * cfg->srcpattern[r->posidx * cfg->srcnum + pidx], tracer->mesh->fixedscale);
                                 }
                             }
 
@@ -1742,8 +1757,7 @@ float branchless_badouel_raytet(ray* r, raytracer* tracer, mcconfig* cfg, visito
 
                             if (newidx != r->oldidx) {
                                 if (cfg->srctype != stPattern || cfg->srcnum == 1) {
-                                    #pragma omp atomic
-                                    tracer->mesh->weight[r->oldidx] += r->oldweight;
+                                    mesh_accum(tracer->mesh->weight, r->oldidx, r->oldweight, tracer->mesh->fixedscale);
 
                                     if (isrf) {
                                         #pragma omp atomic
@@ -1752,8 +1766,7 @@ float branchless_badouel_raytet(ray* r, raytracer* tracer, mcconfig* cfg, visito
                                 } else if (cfg->srctype == stPattern) {
                                     for (pidx = 0; pidx < cfg->srcnum; pidx++) {
                                         for (pidx = 0; pidx < cfg->srcnum; pidx++) {
-                                            #pragma omp atomic
-                                            tracer->mesh->weight[r->oldidx * cfg->srcnum + pidx] += r->oldweight * cfg->srcpattern[r->posidx * cfg->srcnum + pidx];
+                                            mesh_accum(tracer->mesh->weight, r->oldidx * cfg->srcnum + pidx, r->oldweight * cfg->srcpattern[r->posidx * cfg->srcnum + pidx], tracer->mesh->fixedscale);
                                         }
                                     }
                                 }
@@ -1768,8 +1781,7 @@ float branchless_badouel_raytet(ray* r, raytracer* tracer, mcconfig* cfg, visito
 
                             if (r->faceid == -2 || !r->isend) {
                                 if (cfg->srctype != stPattern || cfg->srcnum == 1) {
-                                    #pragma omp atomic
-                                    tracer->mesh->weight[newidx] += r->oldweight;
+                                    mesh_accum(tracer->mesh->weight, newidx, r->oldweight, tracer->mesh->fixedscale);
 
                                     if (isrf) {
                                         #pragma omp atomic
@@ -1778,8 +1790,7 @@ float branchless_badouel_raytet(ray* r, raytracer* tracer, mcconfig* cfg, visito
                                 } else if (cfg->srctype == stPattern) {
                                     for (pidx = 0; pidx < cfg->srcnum; pidx++) {
                                         for (pidx = 0; pidx < cfg->srcnum; pidx++) {
-                                            #pragma omp atomic
-                                            tracer->mesh->weight[newidx * cfg->srcnum + pidx] += r->oldweight * cfg->srcpattern[r->posidx * cfg->srcnum + pidx];
+                                            mesh_accum(tracer->mesh->weight, newidx * cfg->srcnum + pidx, r->oldweight * cfg->srcpattern[r->posidx * cfg->srcnum + pidx], tracer->mesh->fixedscale);
                                         }
                                     }
                                 }
@@ -1799,8 +1810,7 @@ float branchless_badouel_raytet(ray* r, raytracer* tracer, mcconfig* cfg, visito
 
                     if (cfg->srctype != stPattern || cfg->srcnum == 1) {
                         for (i = 0; i < 3; i++) {
-                            #pragma omp atomic
-                            tracer->mesh->weight[ee[out[faceidx][i]] - 1 + tshift] += ww;
+                            mesh_accum(tracer->mesh->weight, ee[out[faceidx][i]] - 1 + tshift, ww, tracer->mesh->fixedscale);
 
                             if (isrf) {
                                 #pragma omp atomic
@@ -1810,8 +1820,7 @@ float branchless_badouel_raytet(ray* r, raytracer* tracer, mcconfig* cfg, visito
                     } else if (cfg->srctype == stPattern) {
                         for (pidx = 0; pidx < cfg->srcnum; pidx++) {
                             for (i = 0; i < 3; i++) {
-                                #pragma omp atomic
-                                tracer->mesh->weight[(ee[out[faceidx][i]] - 1 + tshift)*cfg->srcnum + pidx] += ww * cfg->srcpattern[r->posidx * cfg->srcnum + pidx];
+                                mesh_accum(tracer->mesh->weight, (ee[out[faceidx][i]] - 1 + tshift)*cfg->srcnum + pidx, ww * cfg->srcpattern[r->posidx * cfg->srcnum + pidx], tracer->mesh->fixedscale);
                             }
                         }
                     }
@@ -2157,8 +2166,7 @@ void onephoton(size_t id, raytracer* tracer, tetmesh* mesh, mcconfig* cfg,
 
                 if (cfg->issaveref && r.eid < 0 && mesh->dref) {
                     int tshift = MIN(MAX((int)((r.photontimer - cfg->tstart) * visit->rtstep), 0), cfg->maxgate - 1) * mesh->nf;
-                    #pragma omp atomic
-                    mesh->dref[((-r.eid) - 1) + tshift] += r.weight;
+                    mesh_accum(mesh->dref, ((-r.eid) - 1) + tshift, r.weight, mesh->fixedscale);
                 }
             } else if (r.faceid == -2 && (cfg->debuglevel & dlMove)) {
                 MMC_FPRINTF(cfg->flog, "{\"id\":%zu, \"terminate-by-time\": {\"p\":[%f, %f, %f], \"eid\":%d, \"slen\":%e}}\n", id, r.p0.x, r.p0.y, r.p0.z, r.eid, r.slen);
@@ -2945,16 +2953,13 @@ void albedoweight(ray* r, tetmesh* mesh, mcconfig* cfg, visitor* visit) {
         iy = MIN(MAX(iy, 0), (int)cfg->dim.y - 1);
         iz = MIN(MAX(iz, 0), (int)cfg->dim.z - 1);
 
-        #pragma omp atomic
-        mesh->weight[iz * cfg->crop0.y + iy * cfg->crop0.x + ix + tshift] += ww;
+        mesh_accum(mesh->weight, iz * cfg->crop0.y + iy * cfg->crop0.x + ix + tshift, ww, mesh->fixedscale);
     } else {
         if (!cfg->basisorder) {
-            #pragma omp atomic
-            mesh->weight[eid + tshift] += ww;
+            mesh_accum(mesh->weight, eid + tshift, ww, mesh->fixedscale);
         } else {
             for (i = 0; i < 4; i++) {
-                #pragma omp atomic
-                mesh->weight[ee[i] - 1 + tshift] += ww * baryp0[i];
+                mesh_accum(mesh->weight, ee[i] - 1 + tshift, ww * baryp0[i], mesh->fixedscale);
             }
         }
     }

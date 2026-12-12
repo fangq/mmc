@@ -322,8 +322,17 @@ void mmc_run_simulation(mcconfig* cfg, tetmesh* mesh, raytracer* tracer, GPUInfo
         cfg->extrasrclen,
         (int)(mesh->prop + 1 + cfg->isextdet),  /* srcpropoffset: gmed index where extra sources start */
         (uint)cfg->isnodalmua,
-        (uint)cfg->isnodalmusp
+        (uint)cfg->isnodalmusp,
+        0.f   /* fixedscale, set below */
     };
+
+    /** 64-bit fixed-point output sums (USE_FIXEDPOINT), see mmc_deposit() */
+#ifdef USE_FIXEDPOINT
+    const int usefixed = 1;
+    param.fixedscale = (float)mesh_fixedscale(cfg, mesh);
+#else
+    const int usefixed = 0;
+#endif
 
     MCXReporter reporter = {0.f, 0};
 
@@ -451,7 +460,7 @@ void mmc_run_simulation(mcconfig* cfg, tetmesh* mesh, raytracer* tracer, GPUInfo
         (int)(cfg->nphoton * cfg->workload[threadid] / (fullload * cfg->respin) -
               threadphoton * gpu[gpuid].autothread);
     field = (float*)calloc(sizeof(float) * meshlen * (isrfforward ? 4 : 2), cfg->maxgate);
-    dref = (float*)calloc(sizeof(float) * mesh->nf, cfg->maxgate);
+    dref = (float*)calloc(sizeof(float) * mesh->nf * (usefixed ? 2 : 1), cfg->maxgate); /* an int64 each in the device buffer for the fixed-point sums */
     Pdet = (float*)calloc(cfg->maxdetphoton * sizeof(float), hostdetreclen);
 
     mcgrid.x = gpu[gpuid].autothread / gpu[gpuid].autoblock;
@@ -573,9 +582,9 @@ void mmc_run_simulation(mcconfig* cfg, tetmesh* mesh, raytracer* tracer, GPUInfo
     CUDA_ASSERT(cudaMemcpy(gweight, field, sizeof(float) * fieldlen * (isrfforward ? 4 : 2),
                            cudaMemcpyHostToDevice));
 
-    CUDA_ASSERT(cudaMalloc((void**)&gdref, sizeof(float) * nflen));
+    CUDA_ASSERT(cudaMalloc((void**)&gdref, sizeof(float) * nflen * (usefixed ? 2 : 1)));
     CUDA_ASSERT(
-        cudaMemcpy(gdref, dref, sizeof(float) * nflen, cudaMemcpyHostToDevice));
+        cudaMemcpy(gdref, dref, sizeof(float) * nflen * (usefixed ? 2 : 1), cudaMemcpyHostToDevice));
 
     CUDA_ASSERT(cudaMalloc((void**)&gdetphoton,
                            sizeof(float) * cfg->maxdetphoton * hostdetreclen));
@@ -914,10 +923,16 @@ are more than what your have specified (%d), please use the --maxjumpdebug optio
             }
 
             if (cfg->issaveref) {
-                float* rawdref = (float*)calloc(sizeof(float), nflen);
+                float* rawdref = (float*)calloc(sizeof(float), nflen * (usefixed ? 2 : 1));
 
-                CUDA_ASSERT(cudaMemcpy(rawdref, gdref, sizeof(float) * nflen,
+                CUDA_ASSERT(cudaMemcpy(rawdref, gdref, sizeof(float) * nflen * (usefixed ? 2 : 1),
                                        cudaMemcpyDeviceToHost));
+
+                if (usefixed) { /* the int64 fixed-point sums, converted in place to float */
+                    for (i = 0; i < nflen; i++) {
+                        rawdref[i] = (float)(((long long*)rawdref)[i] / (double)param.fixedscale);
+                    }
+                }
 
                 for (i = 0; i < nflen; i++) { // accumulate field, can be done in the GPU
                     dref[i] += rawdref[i];    //+rawfield[i+fieldlen];
@@ -937,14 +952,28 @@ are more than what your have specified (%d), please use the --maxjumpdebug optio
                             GetTimeMillis() - tic);
                 mcx_fflush(cfg->flog);
 
-                for (i = 0; i < fieldlen; i++) { // accumulate real field (double-buffer re1+re2)
-                    field[i] += rawfield[i] + rawfield[i + fieldlen];
-                }
+                if (usefixed) { /* one int64 fixed-point sum per element: the real plane, then the RF imaginary plane */
+                    long long* qfield = (long long*)rawfield;
 
-                if (isrfforward) {
-                    /* accumulate imaginary part from im1+im2 into field[fieldlen..] */
                     for (i = 0; i < fieldlen; i++) {
-                        field[i + fieldlen] += rawfield[i + fieldlen * 2] + rawfield[i + fieldlen * 3];
+                        field[i] += (float)(qfield[i] / (double)param.fixedscale);
+                    }
+
+                    if (isrfforward) {
+                        for (i = 0; i < fieldlen; i++) {
+                            field[i + fieldlen] += (float)(qfield[i + fieldlen] / (double)param.fixedscale);
+                        }
+                    }
+                } else {
+                    for (i = 0; i < fieldlen; i++) { // accumulate real field (double-buffer re1+re2)
+                        field[i] += rawfield[i] + rawfield[i + fieldlen];
+                    }
+
+                    if (isrfforward) {
+                        /* accumulate imaginary part from im1+im2 into field[fieldlen..] */
+                        for (i = 0; i < fieldlen; i++) {
+                            field[i + fieldlen] += rawfield[i + fieldlen * 2] + rawfield[i + fieldlen * 3];
+                        }
                     }
                 }
 

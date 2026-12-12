@@ -197,6 +197,21 @@ typedef struct {
     visitor* visit;
 } photontask;
 
+#ifdef USE_FIXEDPOINT
+/**
+ * \brief Convert the 64-bit fixed-point sums that mesh_accum() stores in a double array to doubles, in place
+ */
+static void mesh_fixedtodouble(double* buf, size_t len, double scale) {
+    size_t i;
+    long long q;
+
+    for (i = 0; i < len; i++) {
+        memcpy(&q, buf + i, sizeof(q));
+        buf[i] = q / scale;
+    }
+}
+#endif
+
 static void mmc_run_photon(void* arg) {
     photontask* t = (photontask*)arg;
     onephoton(t->id, t->tracer, t->mesh, t->cfg, t->ran, t->ran0, t->visit);
@@ -272,6 +287,10 @@ int mmc_run_mp(mcconfig* cfg, tetmesh* mesh, raytracer* tracer) {
     }
 
     mcx_printheader(cfg);
+
+    /* the output is summed as 64-bit fixed-point integers in the zero-initialized mesh->weight
+       (and mesh->dref) and converted to double after the run; the scale bounds every element */
+    mesh->fixedscale = mesh_fixedscale(cfg, mesh);
 
 #if defined(MMC_LOGISTIC) || defined(MMC_SFMT)
     cfg->issaveseed = 0;
@@ -462,6 +481,20 @@ int mmc_run_mp(mcconfig* cfg, tetmesh* mesh, raytracer* tracer) {
         visitor_clear(&master);
         mmc_raise_deferred();
     }
+
+#ifdef USE_FIXEDPOINT
+    {
+        size_t datalen = (cfg->method == rtBLBadouelGrid) ? cfg->crop0.z : ((cfg->basisorder) ? mesh->nn : mesh->ne);
+
+        if (mesh->weight) {
+            mesh_fixedtodouble(mesh->weight, datalen * cfg->maxgate * cfg->srcnum, mesh->fixedscale);
+        }
+
+        if (cfg->issaveref && mesh->dref) {
+            mesh_fixedtodouble(mesh->dref, (size_t)mesh->nf * cfg->maxgate * cfg->srcnum, mesh->fixedscale);
+        }
+    }
+#endif
 
     /** \subsection sreport Post simulation */
 

@@ -181,7 +181,8 @@ void mmc_run_cl(mcconfig* cfg, tetmesh* mesh, raytracer* tracer) {
         cfg->extrasrclen,
         (int)(mesh->prop + 1 + cfg->isextdet),  /* srcpropoffset */
         (uint)cfg->isnodalmua,
-        (uint)cfg->isnodalmusp
+        (uint)cfg->isnodalmusp,
+        0.f   /* fixedscale, set below */
     };
 
     MCXReporter reporter = {0.f, 0};
@@ -194,6 +195,33 @@ void mmc_run_cl(mcconfig* cfg, tetmesh* mesh, raytracer* tracer) {
     if (workdev == 0) {
         mcx_error(-99, (char*)("Unable to find devices!"), __FILE__, __LINE__);
     }
+
+    /** 64-bit fixed-point output sums (USE_FIXEDPOINT) need 64-bit integer atomics on every device;
+        otherwise the float sums with the MAX_ACCUM overflow buffer are used */
+    int usefixed = 0;
+#ifdef USE_FIXEDPOINT
+    usefixed = 1;
+
+    for (i = 0; i < workdev; i++) {
+        size_t extlen = 0;
+        char* ext = NULL;
+
+        clGetDeviceInfo(devices[i], CL_DEVICE_EXTENSIONS, 0, NULL, &extlen);
+        ext = (char*)calloc(extlen + 1, 1);
+
+        if (ext && clGetDeviceInfo(devices[i], CL_DEVICE_EXTENSIONS, extlen, ext, NULL) == CL_SUCCESS && strstr(ext, "cl_khr_int64_base_atomics") == NULL) {
+            usefixed = 0;
+        }
+
+        free(ext);
+    }
+
+    if (!usefixed) {
+        MMC_FPRINTF(cfg->flog, "a device has no 64-bit integer atomics, use the float output sums\n");
+    }
+
+#endif
+    param.fixedscale = usefixed ? (float)mesh_fixedscale(cfg, mesh) : 0.f;
 
     if (cfg->issavedet) {
         sharedmemsize = sizeof(cl_float) * detreclen;
@@ -332,7 +360,7 @@ void mmc_run_cl(mcconfig* cfg, tetmesh* mesh, raytracer* tracer) {
 
         field = savevolume ? (cl_float*)calloc(sizeof(cl_float) * (size_t)meshlen * (isrfforward ? 4 : 2), cfg->maxgate)
                 : (cl_float*)calloc((size_t)(isrfforward ? 4 : 2), sizeof(cl_float));
-        dref = (cl_float*)calloc(sizeof(cl_float) * mesh->nf, cfg->maxgate);
+        dref = (cl_float*)calloc(sizeof(cl_float) * mesh->nf * (usefixed ? 2 : 1), cfg->maxgate); /* an int64 each in the device buffer for the fixed-point sums */
         Pdet = (float*)calloc(cfg->maxdetphoton * sizeof(float), hostdetreclen);
         MMC_ASSERT_ALLOC(field);
         MMC_ASSERT_ALLOC(dref);
@@ -435,7 +463,7 @@ void mmc_run_cl(mcconfig* cfg, tetmesh* mesh, raytracer* tracer) {
 
             OCL_TRY(((gseed[i] = clCreateBuffer(mcxcontext, RW_MEM, sizeof(cl_uint) * gpu[i].autothread * RAND_SEED_WORD_LEN, Pseed, &status), status)));
             OCL_TRY(((gweight[i] = clCreateBuffer(mcxcontext, RW_MEM, sizeof(float) * fieldlen * (isrfforward ? 4 : 2), field, &status), status)));
-            OCL_TRY(((gdref[i] = clCreateBuffer(mcxcontext, RW_MEM, sizeof(float) * nflen, dref, &status), status)));
+            OCL_TRY(((gdref[i] = clCreateBuffer(mcxcontext, RW_MEM, sizeof(float) * nflen * (usefixed ? 2 : 1), dref, &status), status)));
             OCL_TRY(((gdetphoton[i] = clCreateBuffer(mcxcontext, RW_MEM, sizeof(float) * cfg->maxdetphoton * hostdetreclen, Pdet, &status), status)));
 
             if (cfg->issaveseed) {
@@ -525,6 +553,10 @@ void mmc_run_cl(mcconfig* cfg, tetmesh* mesh, raytracer* tracer) {
 
         if (cfg->optlevel >= 2) {
             snprintf(opt + strlen(opt), MAX_JIT_OPT_LEN - strlen(opt), "%s ", "-DMCX_SIMPLIFY_BRANCH -DMCX_VECTOR_INDEX");
+        }
+
+        if (usefixed) {
+            snprintf(opt + strlen(opt), MAX_JIT_OPT_LEN - strlen(opt), "%s ", "-DUSE_FIXEDPOINT");
         }
 
         if (cfg->optlevel >= 3) {
@@ -971,9 +1003,15 @@ is more than what your have specified (%d), please use the -H option to specify 
                     }
 
                     if (cfg->issaveref) {
-                        float* rawdref = (float*)calloc(sizeof(float), nflen);
-                        OCL_ASSERT((clEnqueueReadBuffer(mcxqueue[devid], gdref[devid], CL_TRUE, 0, sizeof(float)*nflen,
+                        float* rawdref = (float*)calloc(sizeof(float), nflen * (usefixed ? 2 : 1));
+                        OCL_ASSERT((clEnqueueReadBuffer(mcxqueue[devid], gdref[devid], CL_TRUE, 0, sizeof(float)*nflen * (usefixed ? 2 : 1),
                                                         rawdref, 0, NULL, NULL)));
+
+                        if (usefixed) { /* the int64 fixed-point sums, converted in place to float */
+                            for (i = 0; i < nflen; i++) {
+                                rawdref[i] = (float)(((cl_long*)rawdref)[i] / (double)param.fixedscale);
+                            }
+                        }
 
                         //TODO: saving dref has not yet adopting double-buffer
                         for (i = 0; i < nflen; i++) { //accumulate field, can be done in the GPU
@@ -993,13 +1031,27 @@ is more than what your have specified (%d), please use the -H option to specify 
                         MMC_FPRINTF(cfg->flog, "transfer complete:        %d ms\n", GetTimeMillis() - tic);
                         mcx_fflush(cfg->flog);
 
-                        for (i = 0; i < fieldlen; i++) { //accumulate real field
-                            field[i] += rawfield[i] + rawfield[i + fieldlen];
-                        }
+                        if (usefixed) { /* one int64 fixed-point sum per element: the real plane, then the RF imaginary plane */
+                            cl_long* qfield = (cl_long*)rawfield;
 
-                        if (isrfforward) {
-                            for (i = 0; i < fieldlen; i++) { //accumulate imaginary part
-                                field[i + fieldlen] += rawfield[i + fieldlen * 2] + rawfield[i + fieldlen * 3];
+                            for (i = 0; i < fieldlen; i++) {
+                                field[i] += (float)(qfield[i] / (double)param.fixedscale);
+                            }
+
+                            if (isrfforward) {
+                                for (i = 0; i < fieldlen; i++) {
+                                    field[i + fieldlen] += (float)(qfield[i + fieldlen] / (double)param.fixedscale);
+                                }
+                            }
+                        } else {
+                            for (i = 0; i < fieldlen; i++) { //accumulate real field
+                                field[i] += rawfield[i] + rawfield[i + fieldlen];
+                            }
+
+                            if (isrfforward) {
+                                for (i = 0; i < fieldlen; i++) { //accumulate imaginary part
+                                    field[i + fieldlen] += rawfield[i + fieldlen * 2] + rawfield[i + fieldlen * 3];
+                                }
                             }
                         }
 

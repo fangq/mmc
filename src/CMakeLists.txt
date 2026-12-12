@@ -27,6 +27,12 @@ find_package(Threads REQUIRED)
 option(BUILD_MEX "Build mex" ON)
 option(BUILD_CUDA "Build cuda" OFF)
 option(BUILD_OPTIX "Build _rtmmc, pmmc with the CUDA and OptiX backends (needs the OptiX headers in OPTIX_ROOT)" OFF)
+option(USE_FIXEDPOINT "Sum the output as exact 64-bit fixed-point integers; OFF for the float sums" ON)
+
+if(USE_FIXEDPOINT)
+  add_definitions(-DUSE_FIXEDPOINT)
+  list(APPEND CUDA_NVCC_FLAGS -DUSE_FIXEDPOINT)
+endif()
 
 if(BUILD_OPTIX)
     if(NOT OPTIX_ROOT)
@@ -308,6 +314,9 @@ if(BUILD_PYTHON)
         # folder, where the compiler runs), or with MSVC from the char array of xxd -i
         set(OPTIX_PTX "${CMAKE_BINARY_DIR}/built/mmc_optix_core.ptx")
         set(OPTIX_PTX_DEFS -DUSE_OS_TIMER -DUSE_OPENCL -DMMC_XORSHIFT -DUSE_CUDA -DUSE_OPTIX -DUSE_CUDA_VECTOR_TYPES)
+        if(USE_FIXEDPOINT)
+          list(APPEND OPTIX_PTX_DEFS -DUSE_FIXEDPOINT)
+        endif()
         add_custom_command(
             OUTPUT ${OPTIX_PTX} ${CMAKE_BINARY_DIR}/built/mmc_optix_core_ptx.h
             COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/built

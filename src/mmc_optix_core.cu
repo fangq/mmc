@@ -452,10 +452,34 @@ __device__ __forceinline__ uint getTimeFrame(const float& tof) {
                gcfg.maxgate - 1) * gcfg.crop0.z;
 }
 
+#ifdef USE_FIXEDPOINT
+/**
+ * @brief Add w to the i-th 64-bit fixed-point integer of the output buffer, in units of 1/fixedscale
+ *
+ * Integer sums are exact and do not depend on the order of the additions, so they replace the float
+ * double-buffer (MAX_ACCUM). A hashed dither makes the rounding unbiased; it uses no random numbers,
+ * so photon paths are unchanged. The same as mmc_fixedadd() in mmc_core.cl.
+ */
+__device__ __forceinline__ void saveFixed(const uint& i, const float& w) {
+    float x = w * gcfg.fixedscale, n = floorf(x);
+    uint h = (__float_as_uint(w) ^ i) * 0x9E3779B1u;
+    h = (h ^ (h >> 15)) * 0x85EBCA77u;
+    atomicAdd((unsigned long long*)gcfg.outputbuffer + i,
+              (unsigned long long)((long long)n + ((h ^ (h >> 13)) * 2.3283064e-10f < x - n)));
+}
+#endif
+
 /**
  * @brief Save output to a buffer (real part or CW)
+ *
+ * With USE_FIXEDPOINT, the buffer holds one 64-bit integer per element and plane (the RF imaginary
+ * plane after the real one), then 2 per pattern for the energy sums
  */
 __device__ __forceinline__ void saveToBuffer(const uint& eid, const float& w) {
+#ifdef USE_FIXEDPOINT
+    saveFixed(eid, w);
+    return;
+#endif
     // to minimize numerical error, use the same trick as MCX
     // becomes much slower when using atomicAdd(*double, double)
     float accum = atomicAdd(&((float*)gcfg.outputbuffer)[eid], w);
@@ -474,6 +498,10 @@ __device__ __forceinline__ void saveToBuffer(const uint& eid, const float& w) {
  * Imaginary buffer is located at outputbuffer + 2*crop0.w
  */
 __device__ __forceinline__ void saveToBufferIm(const uint& eid, const float& w) {
+#ifdef USE_FIXEDPOINT
+    saveFixed(eid + gcfg.crop0.w, w);
+    return;
+#endif
     uint imeid = eid + 2 * gcfg.crop0.w;
     float accum = atomicAdd(&((float*)gcfg.outputbuffer)[imeid], w);
 
@@ -781,6 +809,13 @@ __device__ __forceinline__ void accumEnergy(float& acc, float& acc2, const float
  * same dual single-precision buffer as saveToBuffer
  */
 __device__ __forceinline__ void saveEnergy(const int& idx, const float& acc, const float& acc2) {
+#ifdef USE_FIXEDPOINT
+    /* [tot, esc] per pattern as 64-bit integers after the output planes */
+    uint i = gcfg.crop0.w * ((gcfg.omega != 0.f) ? 2 : 1) + (idx >> 2) * 2 + (idx & 3);
+    saveFixed(i, acc);
+    saveFixed(i, acc2);
+    return;
+#endif
     float* buf = (float*)gcfg.outputbuffer + gcfg.crop0.w * ((gcfg.omega != 0.f) ? 4 : 2);
     float accum = atomicAdd(buf + idx, acc);
 

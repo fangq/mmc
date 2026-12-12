@@ -112,6 +112,7 @@ typedef struct MMC_mesh {
     float* atte;           /**< precomputed attenuation for each media */
     double* weight;        /**< volumetric fluence for all nodes at all time-gates */
     double* dref;          /**< surface diffuse reflectance */
+    double fixedscale;     /**< USE_FIXEDPOINT: integer units per unit of output of the CPU sums, see mesh_accum() */
     float* evol;           /**< volume of an element */
     float* nvol;           /**< voronoi volume of a node */
     double* deldotdel;     /**< per-element ⟨∇φ_i·∇φ_j⟩*Ve symmetric matrix (upper-triangle
@@ -191,6 +192,7 @@ void tracer_build(raytracer* tracer);
 void tracer_prep(raytracer* tracer, mcconfig* cfg);
 void mesh_roilist(tetmesh* mesh, mcconfig* cfg);
 void tracer_clear(raytracer* tracer);
+double mesh_fixedscale(mcconfig* cfg, tetmesh* mesh);
 
 #ifdef MMC_USE_SSE_MATH
 void mc_reset_math_rng(void);

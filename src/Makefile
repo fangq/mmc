@@ -8,12 +8,19 @@ DOXYCFG=mmc_doxygen.cfg
 
 USERCCFLAGS=-DUSE_OS_TIMER -DUSE_OPENCL -DMMC_XORSHIFT
 
+## the output is summed as exact 64-bit fixed-point integers (-DUSE_FIXEDPOINT); "make floatsum" ##
+## builds the float sums with the overflow buffer of the releases before v2026                   ##
+ifeq (,$(filter $(MAKECMDGOALS),floatsum))
+    USERCCFLAGS+=-DUSE_FIXEDPOINT
+    FIXEDPOINTOPT=-DUSE_FIXEDPOINT
+endif
+
 DUMMY:=$(shell mkdir -p built/jdai)
 
 ifneq (,$(filter $(MAKECMDGOALS),cuda cudamex cudaoct optix optixmex optixoct cudaunittest optixunittest))
     FILES+=mmc_cu_host
     USERCCFLAGS+=-DUSE_CUDA
-    CUCCOPT= -DMCX_SAVE_DETECTORS -DMCX_DO_REFLECTION -DUSE_DMMC -DUSE_BLBADOUEL -Xcompiler -fPIC $(USERCUCCOPT)
+    CUCCOPT= -DMCX_SAVE_DETECTORS -DMCX_DO_REFLECTION -DUSE_DMMC -DUSE_BLBADOUEL $(FIXEDPOINTOPT) -Xcompiler -fPIC $(USERCUCCOPT)
     EXTRALIB+=-lcudart
     LIBCUDART=-L$(LIBOPENCLDIR) -lcudart
 endif
@@ -48,3 +55,6 @@ unittest: makedirs $(CLSOURCE) $(OBJS)
 
 ##  the same unit tests linked with the CUDA (and OptiX) backends, which add their GPU cases ##
 cudaunittest optixunittest: unittest
+
+##  the float output sums, see USE_FIXEDPOINT above ##
+floatsum: $(.DEFAULT_GOAL)
