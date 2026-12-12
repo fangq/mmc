@@ -71,7 +71,7 @@ jobs:
           mkdir opencl
           cd opencl
           curl https://mcx.space/wiki/upload/opencl.zip --output opencl.zip
-          unzip opencl.zip
+          7z x opencl.zip -y   # the Windows runner image no longer has unzip
           cp bin/OpenCL.dll 'c:\Windows\System32'
           cd ..
           rm -rf opencl

@@ -47,7 +47,11 @@ if [ ! -x "$CUDAHOME/bin/nvcc.exe" ]; then
         name=${pkg%%:*}
         ver=${pkg##*:}
         curl -sSfL --retry 3 -o "$DL/$name.zip" "$REDIST/$name/windows-x86_64/$name-windows-x86_64-$ver-archive.zip"
-        unzip -q -o "$DL/$name.zip" -d "$DL"
+        if command -v unzip >/dev/null 2>&1; then
+            unzip -q -o "$DL/$name.zip" -d "$DL"
+        else  # the Windows runner image no longer ships unzip; 7z is a native exe, so give it Windows paths
+            7z x -y -bd "$(cygpath -w "$DL/$name.zip")" -o"$(cygpath -w "$DL")" >/dev/null
+        fi
         cp -af "$DL/$name-windows-x86_64-$ver-archive/." "$CUDAHOME/"
     done
     rm -rf "${DL:?}"

@@ -65,7 +65,7 @@ jobs:
         if: ${{ runner.os == 'Windows' }}
         run: |
           curl.exe --retry 3 -kL https://www.bruot.org/hp/media/files/libraries/zlib_1_2_11_msvc2017_64.zip --output zlib.zip
-          unzip zlib.zip -d zlib
+          7z x zlib.zip -ozlib -y   # the Windows runner image no longer has unzip
           mv zlib/msvc2017_64/* zlib/
           mv zlib/include/zlib/* zlib/include
           mv zlib/lib/zlib/* zlib/lib
