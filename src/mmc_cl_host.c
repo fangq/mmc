@@ -84,6 +84,20 @@ extern cl_event kernelevent;
    master driver code to run MC simulations
 */
 
+/**
+ * @brief Set the first bytes of a device buffer to 0 (clEnqueueFillBuffer needs OpenCL 1.2)
+ */
+static void mmc_cl_zero(cl_command_queue queue, cl_mem buf, size_t bytes) {
+    void* zero = calloc(bytes, 1);
+
+    if (zero == NULL) {
+        mcx_error(-1, (char*)("can not allocate memory"), __FILE__, __LINE__);
+    }
+
+    OCL_ASSERT((clEnqueueWriteBuffer(queue, buf, CL_TRUE, 0, bytes, zero, 0, NULL, NULL)));
+    free(zero);
+}
+
 void mmc_run_cl(mcconfig* cfg, tetmesh* mesh, raytracer* tracer) {
 
     cl_uint i, j, iter;
@@ -840,6 +854,16 @@ void mmc_run_cl(mcconfig* cfg, tetmesh* mesh, raytracer* tracer) {
                 for (devid = 0; devid < workdev; devid++) {
                     OCL_ASSERT((clEnqueueWriteBuffer(mcxqueue[devid], gparam[devid], CL_TRUE, 0, sizeof(MCXParam), &param, 0, NULL, NULL)));
                     OCL_ASSERT((clSetKernelArg(mcxkernel[devid], 2, sizeof(cl_mem), (void*)(gparam + devid))));
+
+                    /* the device sums restart from 0 for each repetition (-r) and time window: the host has
+                       already added those of the previous launch, and reading them again counted them twice */
+                    if (iter > 0 || t > cfg->tstart) {
+                        mmc_cl_zero(mcxqueue[devid], gweight[devid], sizeof(float) * fieldlen * (isrfforward ? 4 : 2));
+                        mmc_cl_zero(mcxqueue[devid], gdref[devid], sizeof(float) * nflen * (usefixed ? 2 : 1));
+                        mmc_cl_zero(mcxqueue[devid], genergy[devid], sizeof(float) * (gpu[devid].autothread << 1) * cfg->srcnum);
+                        mmc_cl_zero(mcxqueue[devid], greporter[devid], sizeof(MCXReporter));
+                        mmc_cl_zero(mcxqueue[devid], gdetected[devid], sizeof(cl_uint));
+                    }
 
                     // launch mcxkernel
 #ifndef USE_OS_TIMER

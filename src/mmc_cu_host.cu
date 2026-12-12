@@ -714,6 +714,16 @@ void mmc_run_simulation(mcconfig* cfg, tetmesh* mesh, raytracer* tracer, GPUInfo
             param.tstart = twindow0;
             param.tend = twindow1;
 
+            /* the device sums restart from 0 for each repetition (-r) and time window: the host has
+               already added those of the previous launch, and reading them again counted them twice */
+            if (iter > 0 || t > cfg->tstart) {
+                CUDA_ASSERT(cudaMemset(gweight, 0, sizeof(float) * fieldlen * (isrfforward ? 4 : 2)));
+                CUDA_ASSERT(cudaMemset(gdref, 0, sizeof(float) * nflen * (usefixed ? 2 : 1)));
+                CUDA_ASSERT(cudaMemset(genergy, 0, sizeof(float) * (gpu[gpuid].autothread << 1) * cfg->srcnum));
+                CUDA_ASSERT(cudaMemset(greporter, 0, sizeof(MCXReporter)));
+                CUDA_ASSERT(cudaMemset(gdetected, 0, sizeof(uint)));
+            }
+
 
             /* Template-dispatch on persistent per-photon state: each flag gates
              * register-resident state across the photon lifetime, letting ptxas
