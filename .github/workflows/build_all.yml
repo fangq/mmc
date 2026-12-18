@@ -43,7 +43,12 @@ jobs:
       - name: Install dependencies (MacOS only)
         if: ${{ runner.os == 'macOS' }}
         run: |
-          brew install octave gcc@12
+          # no Octave on Intel macOS: Homebrew has no bottles for it (Tier 3 since 2026-09), and
+          # building Octave and its dependencies from source takes hours and fails; MATLAB mex only
+          if [[ "$RUNNER_ARCH" != "X64" ]]; then
+            brew install octave
+          fi
+          brew install gcc@12
           #brew install upx
           if [[ "$RUNNER_ARCH" == "ARM64" ]]; then
             echo 'OMPONLY=omp' >> $GITHUB_ENV
@@ -102,6 +107,7 @@ jobs:
           rm -rf src/*.c
           git checkout src/*.c
       - name: Build mmclab for Octave
+        if: ${{ matrix.os != 'macos-15-intel' }}
         run: |
           cd src
           which gcc
@@ -242,7 +248,7 @@ jobs:
       - name: Create package folder
         run: |
           mkdir packages
-          mkdir -p mmclab/octave/${{ env.OCTAVE_ARCH }}
+          if [ -n "${{ env.OCTAVE_ARCH }}" ]; then mkdir -p mmclab/octave/${{ env.OCTAVE_ARCH }}; fi
       - name: Create release tag
         run: perl -e "print 'RELEASE_TAG='. lc('${{ runner.os }}-${{ runner.arch }}-github-latest')" >> $GITHUB_ENV
       - name: Zip mmclab
@@ -252,7 +258,8 @@ jobs:
           if [[ "$RUNNER_OS" != "macOS" ]]; then
             strip --strip-unneeded mmclab/mmc.mex* || true
           fi
-          mv mmclab/mmc.mex mmclab/octave/${{ env.OCTAVE_ARCH }}
+          # no Octave mex on Intel macOS (see the dependencies step)
+          if [ -f mmclab/mmc.mex ]; then mv mmclab/mmc.mex mmclab/octave/${{ env.OCTAVE_ARCH }}; fi
           # the helper functions of matlab/ as mmclab's private folder: mmclab.m calls mmcraytrace,
           # mmcsrcdomain and mmcaddsrc, so the package works without matlab/ on the path
           rm -rf mmclab/private && cp -a matlab mmclab/private
