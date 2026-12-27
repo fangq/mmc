@@ -121,10 +121,13 @@ def main():
                   % (unit, name, total[otype], expected, len(weight), "ok" if ok else "FAIL"))
             fail += not ok
 
-        # time-resolved: the window starts at the 30th percentile of the times of flight
+        # time-resolved: the window holds the times of flight from the 30th to the 95th percentile. It
+        # starts and ends midway between two photons: a photon right at an edge (np.quantile gives one
+        # for some photon counts) is in or out of the window by the rounding of its time of flight
         ngate = 4
-        t0 = float(np.quantile(tof, 0.3))
-        dt = (float(np.quantile(tof, 0.95)) - t0) / ngate
+        tsort = np.sort(tof)
+        t0, t1 = (float(tsort[k - 1:k + 1].mean()) for k in (int(0.3 * len(tof)), int(0.95 * len(tof))))
+        dt = (t1 - t0) / ngate
         gate = np.minimum(np.floor((tof - t0) / dt), ngate - 1)
         inwin = (tof >= t0) & (tof <= t0 + ngate * dt)
         wl = (weight[:, None] * ppath).sum(1)
